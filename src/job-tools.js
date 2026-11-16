@@ -1,4 +1,5 @@
 import { spawn as spawnDefault } from "node:child_process";
+import { existsSync } from "node:fs";
 import { open, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -31,7 +32,26 @@ import {
 } from "./job-store.js";
 import { DEFAULT_HARD_CAP_MS } from "./session-supervisor.js";
 
-const RUNNER_PATH = fileURLToPath(new URL("./job-runner.js", import.meta.url));
+/**
+ * Resolve the durable job-runner entrypoint beside the current module.
+ * Source runs use job-runner.js; bundled plugins ship job-runner.mjs.
+ *
+ * @param {string} [metaUrl]
+ * @param {(p: string) => boolean} [existsFn]
+ * @returns {string}
+ */
+export function resolveRunnerPath(metaUrl = import.meta.url, existsFn = existsSync) {
+  for (const filename of ["./job-runner.js", "./job-runner.mjs"]) {
+    const candidate = fileURLToPath(new URL(filename, metaUrl));
+    if (existsFn(candidate)) return candidate;
+  }
+  const err = /** @type {Error & { reason: string }} */ (
+    new Error("durable job-runner entrypoint was not found beside job-tools/server")
+  );
+  err.reason = "runner-not-found";
+  throw err;
+}
+
 const HEARTBEAT_STALE_MS = 30_000;
 
 /** @param {unknown} error */
@@ -159,11 +179,12 @@ export async function startPersistentJob(options) {
   const runnerLog = path.join(jobDirectory(root, initialJob.jobId), "runner.stderr.log");
   let logHandle;
   try {
+    const runnerPath = resolveRunnerPath();
     logHandle = await open(runnerLog, "a", 0o600);
     const spawnRunner = options.spawn || spawnDefault;
     const child = spawnRunner(
       process.execPath,
-      [RUNNER_PATH, root, initialJob.jobId],
+      [runnerPath, root, initialJob.jobId],
       {
         shell: false,
         detached: true,
