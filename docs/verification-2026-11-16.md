@@ -27,10 +27,17 @@
 - **持久后台 `start -> wait -> result -> archive -> purge`**：成功派生独立 `mcp/job-runner.mjs` 子进程并完成状态流转（`jobId: 72fbf233-fbf6-4f55-8d92-e4dd0d497931`, `terminalStatus: "succeeded"`, `resultStatus: "succeeded"`, `purged: true`）。
 - **网络环境备注**：上述两次真实 `cursor-agent` prompt 请求在桥接与 ACP 链路层均正常闭环，Cursor 远端模型接口在当前无代理环境下返回了底层 TLS 断连提示：`Error: RetriableError: [aborted] Client network socket disconnected before secure TLS connection was established`。
 
-## 4. 需在新 Antigravity 对话中确认的宿主侧项
+## 4. 整分支审查发现与修复记录
 
-由于 Antigravity 仅在新建对话时加载新安装的插件工具集，以下宿主界面集成项需在开启**新的 Antigravity 对话**后确认：
+- 独立审查发现：在 Antigravity 宿主中，`delegate`、`start`、`wait`、`cancel` 在标记 `"eager": true` 时被宿主过滤未启用，且 `wait.afterRevision` 默认导出 `maximum: 9007199254740991` 超出 32 位整型范围。
+- 已修复：
+  1. 在 `src/job-contract.js` 为 `waitInputSchema.afterRevision` 增加 `.max(2_147_483_647)`。
+  2. 在 `plugins/cursor-delegate/mcp_config.json` 仅保留已验证的只读工具（`status`、`result`、`doctor`）为 `eager: true`，将 `delegate`、`start`、`wait`、`cancel` 移至懒加载池（`call_mcp_tool`），同步更新 `SKILL.md`、`README.zh-CN.md` 并重新打包覆盖安装到 `C:\Users\liuxi\.gemini\config\plugins\cursor-delegate`。
 
-1. Antigravity 宿主是否正确加载 `cursor-delegate` 的 `eager` 与懒加载工具及 `zod v4` Schema。
+## 5. 需在新 Antigravity 对话中确认的宿主侧项
+
+由于 Antigravity 运行中的语言服务仅在刷新 MCP 服务或重启后重新读取 `mcp_config.json`，请在刷新 MCP 服务并开启**新的 Antigravity 对话**后确认：
+
+1. Antigravity 宿主是否已同时列出 Eager 工具（`status`、`result`、`doctor`）与 Lazy 工具（`delegate`、`start`、`wait`、`cancel`、`jobs`、`archive`、`purge`），并可通过 `call_mcp_tool` 正常调用 `delegate`。
 2. Antigravity 宿主实际执行的单次工具调用超时上限（`mcp_config.json` 已配置 `timeoutSeconds: 21660`；若宿主仍提前截断，请改用 `start -> wait -> result` 持久链路）。
 3. 在具备正常 Cursor API 网络/代理环境的会话中执行一次真实代码修改委派并核对 `git diff`。

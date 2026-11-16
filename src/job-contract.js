@@ -36,7 +36,7 @@ export const jobIdSchema = z.string().regex(UUID_V4_RE, "jobId must be a UUID v4
 
 export const waitInputSchema = z.object({
   jobId: jobIdSchema,
-  afterRevision: z.number().int().min(0).optional(),
+  afterRevision: z.number().int().min(0).max(2_147_483_647).optional(),
   timeoutMs: z.number().int().min(0).max(30_000).default(20_000),
 });
 

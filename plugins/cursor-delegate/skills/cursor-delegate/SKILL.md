@@ -20,8 +20,8 @@ Antigravity owns the spec, plan, review, independent verification, and final com
 - **Never bypass the MCP server**: do not run `cursor-agent` or `agent` via `run_command`.
 - **Never substitute Antigravity native subagents**: when the user asks to delegate to Cursor / Composer / `cursor-agent`, do not use `invoke_subagent` or `swarm` instead of the `cursor-delegate` MCP tools.
 - **Tool loading in Antigravity**:
-  - Core tools (`delegate`, `start`, `status`, `wait`, `result`, `cancel`, `doctor`) are eagerly registered (`eager: true`).
-  - Auxiliary management tools (`jobs`, `archive`, `purge`) are lazy-loaded: read their schema first and invoke them through `call_mcp_tool` when needed.
+  - Read-only inspection tools (`status`, `result`, `doctor`) are eagerly registered (`eager: true`).
+  - Delegation, lifecycle control, and management tools (`delegate`, `start`, `wait`, `cancel`, `jobs`, `archive`, `purge`) are lazy-loaded: read their schema first and invoke them through `call_mcp_tool`.
 - **Scale effort to the task**:
   - Trivial (one-liner, rename, typo): handle directly when delegation overhead exceeds the task.
   - Medium (multi-file feature or refactor): one synchronous `delegate` call.

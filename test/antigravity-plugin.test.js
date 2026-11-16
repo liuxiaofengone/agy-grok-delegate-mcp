@@ -8,6 +8,9 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { buildServer } from "../src/server.js";
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -53,8 +56,27 @@ test("plugin manifest and mcp_config.json match Antigravity contract", () => {
   assert.deepEqual(server.args, ["${PLUGIN_ROOT}/mcp/server.mjs"]);
   assert.equal(server.cwd, "${PLUGIN_ROOT}");
   assert.ok(Number.isFinite(server.timeoutSeconds) && server.timeoutSeconds > 0);
-  for (const coreTool of ["delegate", "start", "status", "wait", "result", "cancel", "doctor"]) {
-    assert.equal(server.tools?.[coreTool]?.eager, true, `${coreTool} must be eager: true`);
+  for (const eagerTool of ["status", "result", "doctor"]) {
+    assert.equal(server.tools?.[eagerTool]?.eager, true, `${eagerTool} must be eager: true`);
+  }
+  for (const lazyTool of ["delegate", "start", "wait", "cancel", "jobs", "archive", "purge"]) {
+    assert.equal(server.tools?.[lazyTool]?.eager, undefined, `${lazyTool} must remain lazy so Antigravity does not drop it`);
+  }
+});
+
+test("MCP tool input schemas stay within Gemini 32-bit integer bounds", async () => {
+  const server = buildServer();
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "schema-compat-test", version: "1.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const { tools } = await client.listTools();
+    const waitTool = tools.find((t) => t.name === "wait");
+    assert.ok(waitTool, "wait tool must be registered");
+    const maxRev = waitTool.inputSchema?.properties?.afterRevision?.maximum;
+    assert.ok(typeof maxRev === "number" && maxRev <= 2_147_483_647, `afterRevision.maximum=${maxRev} exceeds int32`);
+  } finally {
+    await client.close();
   }
 });
 

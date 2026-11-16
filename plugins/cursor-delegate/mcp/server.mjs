@@ -38383,7 +38383,7 @@ function isTerminalJobStatus(status) {
 var jobIdSchema = external_exports.string().regex(UUID_V4_RE, "jobId must be a UUID v4");
 var waitInputSchema = external_exports.object({
   jobId: jobIdSchema,
-  afterRevision: external_exports.number().int().min(0).optional(),
+  afterRevision: external_exports.number().int().min(0).max(2147483647).optional(),
   timeoutMs: external_exports.number().int().min(0).max(3e4).default(2e4)
 });
 var jobsInputSchema = external_exports.object({
