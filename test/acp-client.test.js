@@ -287,9 +287,8 @@ test("stderr is captured but is not reported as agent activity", async () => {
   client.on("activity", () => { activity++; });
   await client.start();
   try {
-    await new Promise((r) => setTimeout(r, 300));
+    await until(() => /still booting/.test(client.stderrBuffer), 2_000, "and it must still be captured for the exit error");
     assert.equal(activity, 0, "stderr chatter must not read as agent activity");
-    assert.match(client.stderrBuffer, /still booting/, "and it must still be captured for the exit error");
   } finally {
     // The stub never exits on its own, so a failed assertion above would otherwise leave it
     // running and the runner waiting on its pipes.

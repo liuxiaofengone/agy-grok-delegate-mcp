@@ -140,8 +140,12 @@ test('running jobs persist execution evidence and do not claim not-started', asy
     await options.beforePrompt({ sessionId: 'running-session' });
     options.onExecutionUpdate?.({ execution: { toolCallCount: 1, commandCount: 1, lastCommands: [{ command: 'ssh host npm test', status: 'pending' }] }, todoProgress: null });
     options.onProgress('running: ssh host npm test');
-    await new Promise(resolve => setTimeout(resolve, 50));
-    const state = await readJobState(fixture.root, fixture.jobId);
+    const deadline = Date.now() + 1_000;
+    let state = await readJobState(fixture.root, fixture.jobId);
+    while ((state.localTermination !== 'unknown' || state.execution?.toolCallCount !== 1) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      state = await readJobState(fixture.root, fixture.jobId);
+    }
     assert.equal(state.localTermination, 'unknown');
     assert.equal(state.execution.toolCallCount, 1);
     return { result: 'done', completion: 'completed', resultComplete: true };
