@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "cursor-delegate": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "timeoutSeconds": 21660,
+      "tools": {
+        "delegate": {
+          "eager": true
+        },
+        "start": {
+          "eager": true
+        },
+        "status": {
+          "eager": true
+        },
+        "wait": {
+          "eager": true
+        },
+        "result": {
+          "eager": true
+        },
+        "cancel": {
+          "eager": true
+        },
+        "doctor": {
+          "eager": true
+        }
+      }
+    }
+  }
+}
