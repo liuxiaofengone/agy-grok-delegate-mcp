@@ -108,3 +108,32 @@ test("validator rejects symlink or junction escaping plugin root under skills/",
   assert.notEqual(res.code, 0);
   assert.match(res.stderr, /outside the plugin root/);
 });
+
+test("Antigravity skill and documentation enforce delegation boundaries and durable fallback", () => {
+  const skillPath = path.join(PLUGIN_DIR, "skills", "cursor-delegate", "SKILL.md");
+  const refPath = path.join(PLUGIN_DIR, "skills", "cursor-delegate", "reference.md");
+  const readmeEn = path.join(ROOT, "README.md");
+  const readmeZh = path.join(ROOT, "README.zh-CN.md");
+  const agentsMd = path.join(ROOT, "AGENTS.md");
+
+  assert.ok(existsSync(skillPath), "SKILL.md must exist");
+  assert.ok(existsSync(refPath), "reference.md must exist");
+  assert.ok(existsSync(readmeEn), "README.md must exist");
+  assert.ok(existsSync(readmeZh), "README.zh-CN.md must exist");
+  assert.ok(existsSync(agentsMd), "AGENTS.md must exist");
+
+  const skill = readFileSync(skillPath, "utf8");
+  assert.match(skill, /^---\r?\nname:\s*cursor-delegate\r?\n/);
+  assert.match(skill, /run_command/);
+  assert.match(skill, /invoke_subagent/);
+  assert.match(skill, /swarm/);
+  assert.match(skill, /call_mcp_tool/);
+  assert.match(skill, /git diff/);
+  assert.match(skill, /start.*wait.*result/s);
+
+  const zh = readFileSync(readmeZh, "utf8");
+  assert.match(zh, /agy plugin validate \.\/plugins\/cursor-delegate --strict/);
+  assert.match(zh, /agy plugin install \.\/plugins\/cursor-delegate/);
+  assert.match(zh, /junction|目录联接/);
+});
+
