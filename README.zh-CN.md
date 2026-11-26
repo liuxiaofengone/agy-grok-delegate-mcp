@@ -10,9 +10,8 @@
 
 - **Antigravity 原生插件结构（`plugins/cursor-delegate/`）**：内置 [plugin.json](plugins/cursor-delegate/plugin.json)、[mcp_config.json](plugins/cursor-delegate/mcp_config.json)（使用 `${PLUGIN_ROOT}/mcp/server.mjs` 并配置 `timeoutSeconds: 21660`）、`assets/` 图标以及适配 Antigravity 工作流的 [SKILL.md](plugins/cursor-delegate/skills/cursor-delegate/SKILL.md) 与完整参数手册 [reference.md](plugins/cursor-delegate/skills/cursor-delegate/reference.md)。
 - **双入口零依赖打包**：[build-plugin.mjs](scripts/build-plugin.mjs) 使用 `esbuild` 同时打包 `src/server.js` → `plugins/cursor-delegate/mcp/server.mjs` 与持久后台子进程 `src/job-runner.js` → `plugins/cursor-delegate/mcp/job-runner.mjs`。两个产物均直接纳入 Git 跟踪，用户安装插件后无需联网执行 `npm install` 即可开箱使用。`src/job-tools.js`（`resolveRunnerPath`）与 `src/version.js`（`readVersionFromModuleUrl`）同时兼容源码运行（`src/` + `package.json`）与插件打包运行（`mcp/` + `plugin.json`）。
-- **工具预加载/懒加载分层与 Gemini Schema 兼容**：
-  - 在 [mcp_config.json](plugins/cursor-delegate/mcp_config.json) 中，仅将只读检查与诊断工具（`status`、`result`、`doctor`）设为 `"eager": true`；
-  - 将委派与生命周期控制工具（`delegate`、`start`、`wait`、`cancel`、`jobs`、`archive`、`purge`）保留为懒加载，按需通过 `call_mcp_tool` 调用，避免被 Antigravity 宿主的工具过滤机制丢弃；
+- **全量懒加载与 Gemini Schema 兼容**：
+  - 在 [mcp_config.json](plugins/cursor-delegate/mcp_config.json) 中刻意不配置 `"eager": true`，全部 10 个工具（`status`、`result`、`doctor`、`delegate`、`start`、`wait`、`cancel`、`jobs`、`archive`、`purge`）均通过 `call_mcp_tool` 懒加载调用，避免被 Antigravity 宿主的工具过滤机制丢弃；
   - 在 [src/job-contract.js](src/job-contract.js) 中将 `wait.afterRevision` 上限约束在 32 位有符号整型范围内（`2_147_483_647`），满足 Gemini 工具 Schema 校验要求。
 - **同步委派 + 持久后台任务双模式**：
   - 默认 `delegate`：同步执行 ACP 回合，桥接层硬超时上限为 6 小时（`mcp_config.json` 设置 `timeoutSeconds: 21660` 预留 60 秒余量）。

@@ -6,18 +6,7 @@
         "${PLUGIN_ROOT}/mcp/server.mjs"
       ],
       "cwd": "${PLUGIN_ROOT}",
-      "timeoutSeconds": 21660,
-      "tools": {
-        "status": {
-          "eager": true
-        },
-        "result": {
-          "eager": true
-        },
-        "doctor": {
-          "eager": true
-        }
-      }
+      "timeoutSeconds": 21660
     }
   }
 }

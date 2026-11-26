@@ -20,8 +20,8 @@ Antigravity owns the spec, plan, review, independent verification, and final com
 - **Never bypass the MCP server**: do not run `cursor-agent` or `agent` via `run_command`.
 - **Never substitute Antigravity native subagents**: when the user asks to delegate to Cursor / Composer / `cursor-agent`, do not use `invoke_subagent` or `swarm` instead of the `cursor-delegate` MCP tools.
 - **Tool loading in Antigravity**:
-  - Read-only inspection tools (`status`, `result`, `doctor`) are eagerly registered (`eager: true`).
-  - Delegation, lifecycle control, and management tools (`delegate`, `start`, `wait`, `cancel`, `jobs`, `archive`, `purge`) are lazy-loaded: read their schema first and invoke them through `call_mcp_tool`.
+  - All 10 MCP tools (`status`, `result`, `doctor`, `delegate`, `start`, `wait`, `cancel`, `jobs`, `archive`, `purge`) are lazy-loaded via `call_mcp_tool` (`mcp_config.json` intentionally omits `"eager": true` so Antigravity does not drop `status`, `result`, or `doctor` from the enabled toolset).
+  - Read a tool's schema first and invoke it through `call_mcp_tool`.
 - **Scale effort to the task**:
   - Trivial (one-liner, rename, typo): handle directly when delegation overhead exceeds the task.
   - Medium (multi-file feature or refactor): one synchronous `delegate` call.
@@ -46,7 +46,9 @@ Antigravity owns the spec, plan, review, independent verification, and final com
    - **Gaps to report back** — ask Cursor to report any unmet criterion and any assumption it had to make.
    - Point at file paths ("follow the pattern in `src/api/auth.js`") rather than pasting large code blocks. Use `contextFiles` for images or external references.
 2. **Pass a tight `workspace`**: always pass the smallest existing directory containing the task's files (or the project root). Never pass `$HOME` or `/`, and never create a directory just for the call.
-3. **Call `delegate` (or `start`)**: keep `model: "composer-2.5"`, `fast: false`, and `effort` unset unless the user explicitly asks otherwise.
+3. **Select and confirm `model` explicitly (no default)**:
+   - Unless the user already specified an exact model id in this conversation, call `doctor({ deep: true })` first to list `agent.handshake.models` (and `currentModel`), present the available models to the user to choose and confirm, and wait for confirmation before calling `delegate` or `start`.
+   - Pass the confirmed `model` explicitly on every `delegate` and `start` call (omitting `model` fails schema validation). Keep `fast: false` and `effort` unset unless the user explicitly asks otherwise.
 4. **Independently review & verify**:
    - Inspect `filesReportedByEditTools` (may be empty if Cursor edited via shell), `todoProgress`, and `protocolWarnings`.
    - Always run `git status` and inspect the real `git diff` yourself—even for `mode: "plan"` or `mode: "ask"`, because every ACP permission is auto-approved and modes are instructions rather than sandboxes.

@@ -56,12 +56,22 @@ test("plugin manifest and mcp_config.json match Antigravity contract", () => {
   assert.deepEqual(server.args, ["${PLUGIN_ROOT}/mcp/server.mjs"]);
   assert.equal(server.cwd, "${PLUGIN_ROOT}");
   assert.ok(Number.isFinite(server.timeoutSeconds) && server.timeoutSeconds > 0);
-  for (const eagerTool of ["status", "result", "doctor"]) {
-    assert.equal(server.tools?.[eagerTool]?.eager, true, `${eagerTool} must be eager: true`);
+  for (const toolName of ["status", "result", "doctor", "delegate", "start", "wait", "cancel", "jobs", "archive", "purge"]) {
+    assert.notEqual(server.tools?.[toolName]?.eager, true, `${toolName} must not set eager: true so Antigravity keeps it enabled`);
   }
-  for (const lazyTool of ["delegate", "start", "wait", "cancel", "jobs", "archive", "purge"]) {
-    assert.equal(server.tools?.[lazyTool]?.eager, undefined, `${lazyTool} must remain lazy so Antigravity does not drop it`);
-  }
+});
+
+test("validator rejects eager: true in mcp_config.json", async (t) => {
+  const copyDir = await mkdtemp(path.join(tmpdir(), "cdm-val-eager-"));
+  t.after(() => rm(copyDir, { recursive: true, force: true }));
+  await cp(PLUGIN_DIR, copyDir, { recursive: true });
+  const mcpPath = path.join(copyDir, "mcp_config.json");
+  const cfg = JSON.parse(readFileSync(mcpPath, "utf8"));
+  cfg.mcpServers["cursor-delegate"].tools = { doctor: { eager: true } };
+  await writeFile(mcpPath, JSON.stringify(cfg, null, 2), "utf8");
+  const res = await runValidator(copyDir);
+  assert.notEqual(res.code, 0);
+  assert.match(res.stderr, /must not set eager: true/);
 });
 
 test("MCP tool input schemas stay within Gemini 32-bit integer bounds", async () => {
@@ -152,6 +162,8 @@ test("Antigravity skill and documentation enforce delegation boundaries and dura
   assert.match(skill, /call_mcp_tool/);
   assert.match(skill, /git diff/);
   assert.match(skill, /start.*wait.*result/s);
+  assert.match(skill, /doctor\(\{\s*deep:\s*true\s*\}\)/);
+  assert.match(skill, /no default/i);
 
   const zh = readFileSync(readmeZh, "utf8");
   assert.match(zh, /agy plugin validate \.\/plugins\/cursor-delegate --strict/);
