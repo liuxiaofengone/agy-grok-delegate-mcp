@@ -8,7 +8,7 @@ Architecture: MCP host → MCP `delegate` → cursor-delegate-mcp → **cursor-a
 | ----- | ------- | ----------- |
 | `spec` | — | The task brief, sent as written. Name files in it for the agent to read, or attach them with `contextFiles`. |
 | `mode` | `agent` | `agent`, `plan`, or `ask`. |
-| `model` | `composer-2.5` | Bare ACP family id (`composer-2.5`, `grok-4.5`, `gpt-5.4`). Rejected before the turn starts if the agent does not offer it; the error names the ids it does. |
+| `model` | required | Explicit bare ACP family id (`composer-2.5`, `grok-4.5`, `gpt-5.4`). No default: call `doctor({ deep: true })` first to list available models (`agent.handshake.models`) and confirm the selection with the user before delegating. Rejected before the turn starts if omitted, blank, or not offered by the agent; `unknown-model` names the ids it offers. |
 | `fast` | `false` | `false` = standard tier; `true` = higher costs — ONLY when user asks. Cursor keeps the tier per model across sessions; the bridge sends it unless the session already opened on that model at that tier. |
 | `workspace` | required | Working directory for the agent. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call. |
 | `resumeSessionId` | — | Resume an existing ACP session. |
@@ -177,6 +177,7 @@ Errors come back as `delegate failed [<reason>]: …`.
 | ------ | ------- | ------ |
 | `invalid-spec` | `spec` was blank. Nothing was spawned. | Fix the argument. |
 | `invalid-workspace` | `workspace` was omitted, blank, does not exist, or is not a directory. Nothing was spawned. | Fix the argument. |
+| `invalid-model` | `model` was omitted or blank. Nothing was spawned. | Call `doctor({ deep: true })` to list available models, confirm with the user, and pass `model` explicitly. |
 | `unknown-model` | `model` is not offered by this agent; the message names the valid ids. | Fix the argument. |
 | `invalid-effort` | `effort` is not an exact value the selected model's effort option advertises (`Accepted: [...]`), or no option the model advertises was recognized as effort (`Advertised: [...]`). No prompt was sent. | With `Accepted`, retry the named session with the complete original `spec` and one of those values. With `Advertised`, retrying will not help: if none of the listed options is an effort setting, omit the `effort` field entirely and do not send the string `"none"`; if one is, report that the bridge failed to recognize it. |
 | `effort-options-unavailable` | The selected model did not report a usable effort option list, or rejected an option it had just advertised. No prompt was sent. | Retry the named session once with the complete original `spec`; if it repeats, run `doctor` and report the capability failure rather than guessing. |

@@ -21,7 +21,7 @@ async function makeRoot(t) {
 
 test("cancel persists an idempotent request for a running job", async (t) => {
   const root = await makeRoot(t);
-  const created = await createJob({ root, request: { spec: "work", workspace: root } });
+  const created = await createJob({ root, request: { spec: "work", workspace: root, model: "composer-2.5" } });
   await updateJobState(root, created.jobId, (state) => ({
     ...state,
     status: "running",
@@ -39,7 +39,7 @@ test("cancel persists an idempotent request for a running job", async (t) => {
 
 test("force escalates an existing cancel request", async (t) => {
   const root = await makeRoot(t);
-  const created = await createJob({ root, request: { spec: "work", workspace: root } });
+  const created = await createJob({ root, request: { spec: "work", workspace: root, model: "composer-2.5" } });
   await cancelPersistentJob({ root, jobId: created.jobId, force: false });
   await cancelPersistentJob({ root, jobId: created.jobId, force: true });
   const cancel = JSON.parse(
@@ -50,7 +50,7 @@ test("force escalates an existing cancel request", async (t) => {
 
 test("a terminal job never has its result overwritten by cancel", async (t) => {
   const root = await makeRoot(t);
-  const created = await createJob({ root, request: { spec: "work", workspace: root } });
+  const created = await createJob({ root, request: { spec: "work", workspace: root, model: "composer-2.5" } });
   await updateJobState(root, created.jobId, (state) => ({
     ...state,
     status: "succeeded",
@@ -64,7 +64,7 @@ test("a terminal job never has its result overwritten by cancel", async (t) => {
 
 test("runner observes force cancel, calls ACP cancel, and records cleanup", async (t) => {
   const root = await makeRoot(t);
-  const created = await createJob({ root, request: { spec: "work", workspace: root } });
+  const created = await createJob({ root, request: { spec: "work", workspace: root, model: "composer-2.5" } });
   let ready;
   const readyPromise = new Promise((resolve) => { ready = resolve; });
   const calls = [];
@@ -111,7 +111,7 @@ test("runner observes force cancel, calls ACP cancel, and records cleanup", asyn
 
 test("a cancel already persisted before runner start sends no prompt", async (t) => {
   const root = await makeRoot(t);
-  const created = await createJob({ root, request: { spec: "work", workspace: root } });
+  const created = await createJob({ root, request: { spec: "work", workspace: root, model: "composer-2.5" } });
   await cancelPersistentJob({ root, jobId: created.jobId, force: true });
   let delegateCalled = false;
   const outcome = await runDelegationJob({

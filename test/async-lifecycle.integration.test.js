@@ -19,6 +19,7 @@ test("MCP restart keeps the runner alive and returns one durable result", async 
     arguments: {
       spec: "run the harmless lifecycle fixture",
       workspace: root,
+      model: "composer-2.5",
       clientRequestId: "cross-process-once",
     },
   }));
@@ -37,6 +38,7 @@ test("MCP restart keeps the runner alive and returns one durable result", async 
       arguments: {
         spec: "run the harmless lifecycle fixture",
         workspace: root,
+        model: "composer-2.5",
         clientRequestId: "cross-process-once",
       },
     }));

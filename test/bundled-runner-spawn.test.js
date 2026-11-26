@@ -99,6 +99,7 @@ test("bundled mcp/server.mjs runs without node_modules or package.json and spawn
       arguments: {
         spec: "run bundled job runner smoke test",
         workspace: isolated,
+        model: "composer-2.5",
         clientRequestId: "bundled-smoke-once",
       },
     }));

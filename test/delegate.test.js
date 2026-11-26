@@ -17,7 +17,7 @@ import { delegateOutputShape } from "../src/server.js";
 // forgotten there would drift undocumented and no other test would notice.
 const strictOutput = z.object(delegateOutputShape).strict();
 const runDelegate = async (opts) => {
-  const out = await rawRunDelegate(opts);
+  const out = await rawRunDelegate({ model: "composer-2.5", ...opts });
   strictOutput.parse(out);
   return out;
 };
@@ -2627,4 +2627,16 @@ test("a delegation without a workspace is refused before anything is spawned", a
     );
   }
   assert.equal(spawned, false, "the workspace check must run before the agent is spawned");
+});
+
+test("a delegation without an explicit model is refused before anything is spawned", async () => {
+  let spawned = false;
+  const clientFactory = () => { spawned = true; return {}; };
+  for (const model of [undefined, "", "   "]) {
+    await assert.rejects(
+      () => rawRunDelegate({ spec: "task", workspace: process.cwd(), model, clientFactory }),
+      (err) => err.reason === "invalid-model" && /model is required/.test(err.message)
+    );
+  }
+  assert.equal(spawned, false, "the model check must run before the agent is spawned");
 });

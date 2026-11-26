@@ -18,6 +18,7 @@ import { startPersistentJob } from "../src/job-tools.js";
 const baseArgs = {
   spec: "do bounded work",
   workspace: process.cwd(),
+  model: "composer-2.5",
 };
 
 async function makeRoot(t) {

@@ -17,12 +17,12 @@ import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypt
 import {
   mkdir as mkdir2,
   open as open3,
-  readFile as readFile3,
+  readFile as readFile2,
   readdir,
   unlink as unlink2
 } from "node:fs/promises";
-import path7 from "node:path";
-import process6 from "node:process";
+import path3 from "node:path";
+import process3 from "node:process";
 
 // node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -19741,12 +19741,781 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
+// src/execution-observer.js
+import { createHash } from "node:crypto";
+var executionBudgetSchema = external_exports.object({
+  maxRuntimeMs: external_exports.number().int().min(1).max(864e5).optional().describe("Prompt runtime budget in milliseconds. For durable start, omitted maxRuntimeMs defaults to six hours; for synchronous delegate, the six-hour hard cap is separate. Both are independent of host transport timeouts."),
+  maxToolCalls: external_exports.number().int().min(1).max(1e5).optional().describe("Optional ceiling on distinct tool calls in this turn."),
+  maxRepeatedFailures: external_exports.number().int().min(1).max(1e3).optional().describe("Stop after this many ACP-failed attempts of the same command without an observed successful edit. Successful tests do not count.")
+}).strict();
+function redactCommand(value) {
+  return String(value).replace(/(\b(?:proxy-)?authorization\s*[:=]\s*["']?\s*(?:Bearer|Basic)\s+)[^"'\s;]+/gi, "$1[REDACTED]").replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[REDACTED]@").replace(/((?:--?|\b)(?:api[-_]?key|auth[-_]?token|access[-_]?token|token|password|passwd|secret|authorization)\b[\s=:]+)(?:"[^"]*"|'[^']*'|[^\s;]+)/gi, "$1[REDACTED]").replace(/(\b[A-Z_]*(?:TOKEN|PASSWORD|SECRET|API_KEY)[A-Z_]*\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s;]+)/gi, "$1[REDACTED]").slice(0, 2e3);
+}
+function createExecutionObserver(budget = {}) {
+  const calls = /* @__PURE__ */ new Map();
+  const failures = /* @__PURE__ */ new Map();
+  const lastCommands = [];
+  let toolCallCount = 0;
+  let commandCount = 0;
+  let exceeded = null;
+  const trip = (kind, observed) => {
+    if (!exceeded) exceeded = { kind, limit: budget[kind], observed };
+  };
+  const settle2 = (id, status) => {
+    if (!["completed", "failed", "cancelled"].includes(status)) return;
+    const call = calls.get(id);
+    if (!call) return;
+    call.status = status;
+    const record2 = lastCommands.find((c) => c.toolCallId === id);
+    if (record2) record2.status = status;
+    if (call.settled) return;
+    if (call.kind === "edit" && status === "completed") {
+      failures.clear();
+      call.settled = true;
+    }
+    if (!call.key) return;
+    call.settled = true;
+    if (status === "completed") failures.delete(call.key);
+    if (status === "failed") {
+      const count = (failures.get(call.key) || 0) + 1;
+      failures.set(call.key, count);
+      if (budget.maxRepeatedFailures && count >= budget.maxRepeatedFailures) trip("maxRepeatedFailures", count);
+    }
+  };
+  return {
+    record(up) {
+      const id = up.toolCallId;
+      if (!["tool_call", "tool_call_update"].includes(up.sessionUpdate) || id == null) return exceeded;
+      if (!calls.has(id)) {
+        toolCallCount++;
+        calls.set(id, { kind: up.kind, title: up.title, status: up.status || "pending", command: null, key: null, settled: false, isCommand: false });
+        if (budget.maxToolCalls && toolCallCount > budget.maxToolCalls) trip("maxToolCalls", toolCallCount);
+      }
+      const call = calls.get(id);
+      if (up.kind) call.kind = up.kind;
+      if (typeof up.title === "string") call.title = up.title;
+      if (typeof up.rawInput?.command === "string") call.command = up.rawInput.command;
+      if (call.kind === "execute") {
+        if (!call.isCommand) {
+          call.isCommand = true;
+          commandCount++;
+          lastCommands.push({ toolCallId: id, command: "(command input pending)", status: call.status });
+          if (lastCommands.length > 20) lastCommands.shift();
+        }
+        const raw = call.command ?? (typeof call.title === "string" && !/^`?\s*(?:shell|terminal|execute|run(?: command)?)\s*`?$/i.test(call.title) ? call.title : null);
+        if (raw) {
+          if (call.command) call.key = createHash("sha256").update(call.command.trim()).digest("hex");
+          const record2 = lastCommands.find((c) => c.toolCallId === id);
+          if (record2) record2.command = redactCommand(raw);
+        }
+      }
+      if (Array.isArray(up.content) && up.content.some((c) => c?.type === "diff" && typeof c.path === "string" && c.path)) failures.clear();
+      settle2(id, up.status || call.status);
+      return exceeded;
+    },
+    expire(elapsedMs) {
+      trip("maxRuntimeMs", elapsedMs);
+      return exceeded;
+    },
+    snapshot() {
+      return {
+        toolCallCount,
+        commandCount,
+        activeToolCallCount: [...calls.values()].filter((c) => !["completed", "failed", "cancelled"].includes(c.status)).length,
+        lastCommands: lastCommands.map((c) => ({ ...c })),
+        budgetExceeded: exceeded ? { ...exceeded } : null
+      };
+    }
+  };
+}
+
+// src/job-contract.js
+var JOB_STATUSES = Object.freeze([
+  "queued",
+  "starting",
+  "running",
+  "cancelling",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "interrupted"
+]);
+var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "interrupted"
+]);
+var UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function isTerminalJobStatus(status) {
+  return typeof status === "string" && TERMINAL_STATUSES.has(status);
+}
+var jobIdSchema = external_exports.string().regex(UUID_V4_RE, "jobId must be a UUID v4");
+var waitInputSchema = external_exports.object({
+  jobId: jobIdSchema,
+  afterRevision: external_exports.number().int().min(0).max(2147483647).optional(),
+  timeoutMs: external_exports.number().int().min(0).max(3e4).default(2e4)
+});
+var jobsInputSchema = external_exports.object({
+  includeArchived: external_exports.boolean().default(false).describe("Include jobs previously archived with the archive tool."),
+  limit: external_exports.number().int().min(1).max(100).default(50).describe("Maximum number of most recent jobs to return.")
+});
+var archiveInputSchema = external_exports.object({
+  jobId: jobIdSchema
+});
+var purgeInputSchema = external_exports.object({
+  jobId: jobIdSchema,
+  confirm: external_exports.boolean().default(false).describe("Must be true to permanently delete this terminal job and its local evidence.")
+});
+var delegateInputSchema = external_exports.object({
+  executionBudget: executionBudgetSchema.optional().describe("Optional per-task stop conditions. Omitted limits add no restriction; SSH/SCP and remote work stay available. A budget stop is failed/budget-exceeded, not successful delivery."),
+  spec: external_exports.string().trim().min(1, "spec must not be blank").describe("Task brief: goal, scope, fixed decisions quoted exactly, acceptance criteria. Sent as written. Point at files to read rather than pasting code, or attach them with contextFiles."),
+  mode: external_exports.enum(["agent", "plan", "ask"]).default("agent").describe("agent implements; plan and ask are instructions to the agent, not limits."),
+  resumeSessionId: external_exports.string().optional().describe("Continue an existing ACP session."),
+  workspace: external_exports.string().trim().min(1, "workspace must not be blank").describe("The agent's working directory, not a limit. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call."),
+  model: external_exports.string().trim().min(1, "model must be a non-empty string").describe("Required explicit bare ACP family id (version included, e.g. composer-2.5, grok-4.5, claude-opus-5, gpt-5.6-sol). No default: call doctor({ deep: true }) first to list available models and confirm the choice with the user before delegating."),
+  fast: external_exports.boolean().default(false).describe("Fast tier; higher cost \u2014 only when the user asks."),
+  effort: external_exports.string().trim().min(1).optional().describe("Exact Cursor thinking-effort value for the selected model. Values differ per model and some expose no effort option; invalid values fail before the prompt and name the accepted set. Pass only when the user asks for Cursor effort \u2014 the host's own reasoning setting is unrelated."),
+  context: external_exports.string().trim().min(1).optional().describe("Context window size; gpt-5.x accepts 272k and 1m. Do not pass speculatively."),
+  contextFiles: external_exports.array(external_exports.string()).optional().describe("Paths to attach instead of pasting contents into spec. Text becomes references the agent may open; images (png/jpg/gif/webp, <5MB) are sent inline. Relative paths resolve against workspace but are not limited to it. Skips are reported in protocolWarnings, never fatal.")
+});
+var startInputSchema = delegateInputSchema.extend({
+  clientRequestId: external_exports.string().trim().min(1).max(200).optional().describe("Stable caller-generated idempotency key. Reuse it when retrying an uncertain start response.")
+});
+var JOB_SNAPSHOT_FIELDS = Object.freeze([
+  "jobId",
+  "status",
+  "revision",
+  "clientRequestId",
+  "sessionId",
+  "phase",
+  "createdAt",
+  "startedAt",
+  "updatedAt",
+  "finishedAt",
+  "heartbeatAt",
+  "lastActivityAt",
+  "lastToolLabel",
+  "todoProgress",
+  "filesReportedByEditTools",
+  "cancelRequested",
+  "localTermination",
+  "remoteTermination",
+  "errorSummary",
+  "execution",
+  "completion",
+  "resultComplete",
+  "continuesAfterHostExit",
+  "archivedAt",
+  "purging"
+]);
+
+// src/job-store.js
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  writeSync
+} from "node:fs";
+import {
+  mkdir,
+  open as open2,
+  readFile,
+  rename,
+  rm,
+  unlink
+} from "node:fs/promises";
+import path2 from "node:path";
+import process2 from "node:process";
+
+// src/job-paths.js
+import path from "node:path";
+function jobDirectory(root, jobId) {
+  const parsed = jobIdSchema.safeParse(jobId);
+  if (!parsed.success) {
+    const error62 = (
+      /** @type {Error & { reason: string }} */
+      new Error("jobId must be a UUID v4")
+    );
+    error62.reason = "invalid-job-id";
+    throw error62;
+  }
+  const resolvedRoot = path.resolve(root);
+  const resolvedJob = path.resolve(resolvedRoot, jobId);
+  if (path.dirname(resolvedJob) !== resolvedRoot) {
+    const error62 = (
+      /** @type {Error & { reason: string }} */
+      new Error("job path escaped the configured state directory")
+    );
+    error62.reason = "invalid-job-id";
+    throw error62;
+  }
+  return resolvedJob;
+}
+
+// src/job-store.js
+var EVENT_LOG_MAX_BYTES = 1e6;
+var LOCK_TIMEOUT_MS = 5e3;
+var LOCK_STALE_MS = 3e4;
+var ATOMIC_RENAME_RETRY_MS = 1e3;
+function makeJobStoreError(reason, message, filePath) {
+  const error62 = (
+    /** @type {Error & { reason: string, path?: string }} */
+    new Error(message)
+  );
+  error62.reason = reason;
+  if (filePath) error62.path = filePath;
+  return error62;
+}
+function timestamp(now = () => (/* @__PURE__ */ new Date()).toISOString()) {
+  return now();
+}
+async function renameAtomic(source, destination) {
+  const deadline = Date.now() + ATOMIC_RENAME_RETRY_MS;
+  while (true) {
+    try {
+      await rename(source, destination);
+      return;
+    } catch (error62) {
+      const code = (
+        /** @type {NodeJS.ErrnoException} */
+        error62.code
+      );
+      if (process2.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(String(code)) || Date.now() >= deadline) {
+        throw error62;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
+async function writeJsonAtomic(filePath, value, options = {}) {
+  const directory = path2.dirname(filePath);
+  await mkdir(directory, { recursive: true, mode: 448 });
+  const temporary = path2.join(
+    directory,
+    `.${path2.basename(filePath)}.${process2.pid}.${randomUUID()}.tmp`
+  );
+  const mode = options.mode ?? 384;
+  let handle;
+  try {
+    handle = await open2(temporary, "wx", mode);
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}
+`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = void 0;
+    await renameAtomic(temporary, filePath);
+  } catch (error62) {
+    if (handle) await handle.close().catch(() => {
+    });
+    await rm(temporary, { force: true }).catch(() => {
+    });
+    throw error62;
+  }
+}
+async function readJson(filePath) {
+  let body;
+  try {
+    body = await readFile(filePath, "utf8");
+  } catch (error62) {
+    if (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "ENOENT"
+    ) {
+      throw makeJobStoreError("job-not-found", `job state not found: ${filePath}`, filePath);
+    }
+    throw error62;
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw makeJobStoreError("state-corrupt", `corrupt JSON state: ${filePath}`, filePath);
+  }
+}
+function processIsAlive(pid) {
+  try {
+    process2.kill(pid, 0);
+    return true;
+  } catch (error62) {
+    return (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "EPERM"
+    );
+  }
+}
+async function withJobLock(directory, operation, options = {}) {
+  await mkdir(directory, { recursive: true, mode: 448 });
+  const lockPath = path2.join(directory, "state.lock");
+  const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
+  const staleMs = options.staleMs ?? LOCK_STALE_MS;
+  const now = options.now ?? (() => (/* @__PURE__ */ new Date()).toISOString());
+  const deadline = Date.now() + timeoutMs;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const lock = await open2(lockPath, "wx", 384);
+      await lock.writeFile(JSON.stringify({
+        pid: process2.pid,
+        hostname: process2.env.COMPUTERNAME || null,
+        acquiredAt: now()
+      }));
+      await lock.sync();
+      await lock.close();
+      acquired = true;
+      break;
+    } catch (error62) {
+      const code = (
+        /** @type {NodeJS.ErrnoException} */
+        error62.code
+      );
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EBUSY") throw error62;
+    }
+    let owner;
+    try {
+      owner = JSON.parse(await readFile(lockPath, "utf8"));
+    } catch {
+    }
+    const ownerAge = Date.now() - Date.parse(owner?.acquiredAt || "");
+    if (Number.isFinite(ownerAge) && ownerAge > staleMs && !processIsAlive(owner?.pid)) {
+      await unlink(lockPath).catch(() => {
+      });
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw makeJobStoreError(
+        "job-lock-timeout",
+        `timed out waiting for job lock: ${lockPath}`,
+        lockPath
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  try {
+    return await operation();
+  } finally {
+    await unlink(lockPath).catch(() => {
+    });
+  }
+}
+async function updateJobState(root, jobId, updater, options = {}) {
+  const directory = jobDirectory(root, jobId);
+  return withJobLock(directory, async () => {
+    const current = await readJson(path2.join(directory, "state.json"));
+    const patch = await updater(structuredClone(current));
+    if (!patch || typeof patch !== "object") {
+      throw makeJobStoreError("invalid-state-update", "state updater must return an object");
+    }
+    const next = {
+      ...current,
+      ...patch,
+      jobId,
+      revision: Number(current.revision || 0) + 1,
+      updatedAt: timestamp(options.now)
+    };
+    await writeJsonAtomic(path2.join(directory, "state.json"), next);
+    return next;
+  }, options);
+}
+async function readJobState(root, jobId) {
+  return readJson(path2.join(jobDirectory(root, jobId), "state.json"));
+}
+async function readJobCancelRequest(root, jobId) {
+  const cancelPath = path2.join(jobDirectory(root, jobId), "cancel.json");
+  try {
+    return JSON.parse(await readFile(cancelPath, "utf8"));
+  } catch (error62) {
+    if (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "ENOENT"
+    ) {
+      return null;
+    }
+    if (error62 instanceof SyntaxError) {
+      throw makeJobStoreError("cancel-corrupt", `corrupt cancellation request: ${cancelPath}`, cancelPath);
+    }
+    throw error62;
+  }
+}
+async function appendJobEvent(root, jobId, event, options = {}) {
+  const directory = jobDirectory(root, jobId);
+  const logPath = path2.join(directory, "events.ndjson");
+  const maxBytes = options.maxBytes ?? EVENT_LOG_MAX_BYTES;
+  return withJobLock(directory, async () => {
+    let existing = [];
+    try {
+      existing = (await readFile(logPath, "utf8")).split("\n").filter(Boolean);
+    } catch (error62) {
+      if (
+        /** @type {NodeJS.ErrnoException} */
+        error62.code !== "ENOENT"
+      ) throw error62;
+    }
+    const next = JSON.stringify(event);
+    const currentBytes = existing.length ? Buffer.byteLength(existing.join("\n")) + 1 : 0;
+    if (currentBytes + Buffer.byteLength(next) + 1 <= maxBytes) {
+      existing.push(next);
+    } else {
+      const marker = JSON.stringify({
+        type: "log-truncated",
+        at: timestamp(options.now),
+        maxBytes
+      });
+      const kept = [];
+      let payload = `${marker}
+`;
+      for (const line of [...existing, next].reverse()) {
+        const candidate = `${line}
+${payload}`;
+        if (Buffer.byteLength(candidate) > maxBytes) break;
+        kept.unshift(line);
+        payload = candidate;
+      }
+      existing = [marker, ...kept];
+    }
+    await writeTextAtomic(logPath, `${existing.join("\n")}
+`);
+  }, options);
+}
+async function writeTextAtomic(filePath, body) {
+  const directory = path2.dirname(filePath);
+  const temporary = path2.join(
+    directory,
+    `.${path2.basename(filePath)}.${process2.pid}.${randomUUID()}.tmp`
+  );
+  let handle;
+  try {
+    handle = await open2(temporary, "wx", 384);
+    await handle.writeFile(body, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = void 0;
+    await renameAtomic(temporary, filePath);
+  } catch (error62) {
+    if (handle) await handle.close().catch(() => {
+    });
+    await rm(temporary, { force: true }).catch(() => {
+    });
+    throw error62;
+  }
+}
+async function writeResultFile(directory, jobId, result) {
+  const resultPath = path2.join(directory, "result.json");
+  let descriptor;
+  try {
+    descriptor = openSync(resultPath, "wx", 384);
+    const body = `${JSON.stringify(result, null, 2)}
+`;
+    writeSync(descriptor, body, null, "utf8");
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = void 0;
+  } catch (error62) {
+    if (descriptor != null) {
+      try {
+        closeSync(descriptor);
+      } catch {
+      }
+    }
+    if (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "EEXIST"
+    ) {
+      throw makeJobStoreError("result-exists", `job result already exists: ${jobId}`, resultPath);
+    }
+    throw error62;
+  }
+  return result;
+}
+async function writeJobResultOnce(root, jobId, result) {
+  const directory = jobDirectory(root, jobId);
+  return withJobLock(directory, () => writeResultFile(directory, jobId, result));
+}
+async function commitJobTerminal(root, jobId, builder, options = {}) {
+  const directory = jobDirectory(root, jobId);
+  return withJobLock(directory, async () => {
+    const current = await readJson(path2.join(directory, "state.json"));
+    const cancel = await readJobCancelRequest(root, jobId);
+    const built = await builder({ state: structuredClone(current), cancel });
+    if (!built?.outcome || typeof built.outcome !== "object") {
+      throw makeJobStoreError("invalid-terminal-result", "terminal result builder must return an outcome");
+    }
+    await writeResultFile(directory, jobId, built.outcome);
+    const finishedAt = built.statePatch?.finishedAt || built.outcome.finishedAt || timestamp(options.now);
+    const next = {
+      ...current,
+      ...built.statePatch,
+      jobId,
+      status: built.outcome.status,
+      revision: Number(current.revision || 0) + 1,
+      updatedAt: timestamp(options.now),
+      finishedAt
+    };
+    await writeJsonAtomic(path2.join(directory, "state.json"), next);
+    return { outcome: built.outcome, state: next, cancel };
+  }, options);
+}
+
+// src/errors.js
+function makeError(reason, message) {
+  const err = new Error(message);
+  err.reason = reason;
+  return err;
+}
+
+// src/session-supervisor.js
+var DEFAULT_HARD_CAP_MS = 6 * 60 * 60 * 1e3;
+var SessionSupervisor = class {
+  constructor(client, {
+    handshakeMs = 6e4,
+    hardCapMs = DEFAULT_HARD_CAP_MS,
+    idleMs = 0
+  } = {}) {
+    this.client = client;
+    this.handshakeMs = handshakeMs;
+    this.hardCapMs = hardCapMs;
+    this.idleMs = idleMs > 0 ? idleMs : 0;
+    this.sessionId = null;
+    this.lastActivityAt = Date.now();
+    this._idleTimer = null;
+    this._handshakeTimer = null;
+    this._hardCapTimer = null;
+    this._armed = false;
+    this._settled = false;
+    this._promptStarted = false;
+    this._guardReject = null;
+    this._onActivity = () => {
+      this.lastActivityAt = Date.now();
+      this._resetIdle();
+    };
+    this._onExit = (info) => {
+      this._trip(
+        "agent-exit",
+        // Kept whole, for the reason acp-client.js states where it builds the same message.
+        `agent exited (code=${info.code}${info.signal ? ", signal=" + info.signal : ""})${info.stderr ? ": " + String(info.stderr) : ""}`
+      );
+    };
+  }
+  setSessionId(sessionId) {
+    this.sessionId = sessionId;
+  }
+  msSinceActivity() {
+    return Date.now() - this.lastActivityAt;
+  }
+  arm() {
+    if (this._armed) return;
+    this._armed = true;
+    this.client.on("activity", this._onActivity);
+    this.client.on("exit", this._onExit);
+    this._hardCapTimer = setTimeout(() => {
+      this._trip("hard-cap", `Session hard-cap exceeded after ${this.hardCapMs}ms`);
+    }, this.hardCapMs);
+    this._handshakeTimer = setTimeout(() => {
+      this._trip("handshake-timeout", `Agent handshake timeout after ${this.handshakeMs}ms (no prompt in flight)`);
+    }, this.handshakeMs);
+  }
+  // The handshake is strict request/response, so silence there is real evidence of a
+  // wedged agent. Once the prompt is in flight that stops being true, and the deadline
+  // must come off.
+  promptStarted() {
+    if (this._promptStarted) return;
+    this._promptStarted = true;
+    clearTimeout(this._handshakeTimer);
+    this._handshakeTimer = null;
+    this._resetIdle();
+  }
+  disarm() {
+    if (!this._armed) return;
+    this._armed = false;
+    this.client.off("activity", this._onActivity);
+    this.client.off("exit", this._onExit);
+    clearTimeout(this._idleTimer);
+    clearTimeout(this._handshakeTimer);
+    clearTimeout(this._hardCapTimer);
+    this._idleTimer = null;
+    this._handshakeTimer = null;
+    this._hardCapTimer = null;
+  }
+  _resetIdle() {
+    clearTimeout(this._idleTimer);
+    this._idleTimer = null;
+    if (!this.idleMs || !this._promptStarted || !this._armed || this._settled) return;
+    this._idleTimer = setTimeout(() => {
+      this._trip("idle-timeout", `Session idle timeout after ${this.idleMs}ms`);
+    }, this.idleMs);
+  }
+  abort() {
+    this._trip("aborted", "delegation aborted by MCP host");
+  }
+  exceedBudget(detail) {
+    this._trip("budget-exceeded", "Execution budget exceeded: " + detail.kind + " (limit=" + detail.limit + ", observed=" + detail.observed + "). Review evidence before resuming.");
+  }
+  _trip(reason, message) {
+    if (this._settled) return;
+    this._settled = true;
+    this.disarm();
+    const err = makeError(reason, message);
+    if (reason === "idle-timeout" || reason === "handshake-timeout" || reason === "hard-cap" || reason === "aborted" || reason === "budget-exceeded") {
+      if (this.sessionId) {
+        try {
+          Promise.resolve(this.client.cancel(this.sessionId)).catch(() => {
+          });
+        } catch {
+        }
+      }
+    }
+    this._guardReject?.(err);
+  }
+  finish() {
+    this.disarm();
+  }
+  supervise(work) {
+    this.arm();
+    const guard = new Promise((_, reject) => {
+      this._guardReject = reject;
+    });
+    const run = Promise.resolve().then(work);
+    return Promise.race([run, guard]).finally(() => {
+      this._guardReject = null;
+      if (!this._settled) {
+        this._settled = true;
+        this.disarm();
+      }
+    });
+  }
+};
+
+// src/job-locks.js
+var SESSION_STALE_MS = 3e4;
+function canonicalDelegateRequest(request) {
+  const withoutCallerKey = { ...request };
+  delete withoutCallerKey.clientRequestId;
+  return delegateInputSchema.parse(withoutCallerKey);
+}
+function processIsAlive2(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process3.kill(pid, 0);
+    return true;
+  } catch (error62) {
+    return (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "EPERM"
+    );
+  }
+}
+function lockError(reason, message, extra = {}) {
+  return Object.assign(new Error(message), { reason, ...extra });
+}
+async function createJsonExclusive(filePath, value) {
+  await mkdir2(path3.dirname(filePath), { recursive: true, mode: 448 });
+  const handle = await open3(filePath, "wx", 384);
+  try {
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}
+`, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+async function readJsonFile(filePath) {
+  let body;
+  try {
+    body = await readFile2(filePath, "utf8");
+  } catch (error62) {
+    if (
+      /** @type {NodeJS.ErrnoException} */
+      error62.code === "ENOENT"
+    ) {
+      throw lockError("lock-not-found", `lock file does not exist: ${filePath}`);
+    }
+    throw error62;
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw lockError("lock-corrupt", `corrupt lock file: ${filePath}`);
+  }
+}
+async function claimSessionLock(options) {
+  if (typeof options.sessionId !== "string" || !options.sessionId) {
+    throw lockError("invalid-session-id", "sessionId must be a non-empty string");
+  }
+  const jobId = jobIdSchema.parse(options.jobId);
+  const now = options.now ?? (() => (/* @__PURE__ */ new Date()).toISOString());
+  const staleMs = options.staleMs ?? SESSION_STALE_MS;
+  const sessionHash = createHash2("sha256").update(options.sessionId).digest("hex");
+  const directory = path3.join(options.root, "locks", "sessions");
+  const lockPath = path3.join(directory, `${sessionHash}.json`);
+  return withJobLock(directory, async () => {
+    while (true) {
+      const record2 = {
+        jobId,
+        sessionHash,
+        ownerPid: process3.pid,
+        acquiredAt: now()
+      };
+      try {
+        await createJsonExclusive(lockPath, record2);
+        return record2;
+      } catch (error62) {
+        if (
+          /** @type {NodeJS.ErrnoException} */
+          error62.code !== "EEXIST"
+        ) throw error62;
+      }
+      const existing = await readJsonFile(lockPath);
+      jobIdSchema.parse(existing.jobId);
+      if (existing.jobId === jobId) return existing;
+      try {
+        const holder = await readJobState(options.root, existing.jobId);
+        if (isTerminalJobStatus(holder.status)) {
+          await unlink2(lockPath).catch(() => {
+          });
+          continue;
+        }
+      } catch (error62) {
+        if (error62?.reason !== "job-not-found") throw error62;
+        const age = Date.now() - Date.parse(existing.acquiredAt || "");
+        if (Number.isFinite(age) && age > staleMs && !processIsAlive2(existing.ownerPid)) {
+          await unlink2(lockPath).catch(() => {
+          });
+          continue;
+        }
+      }
+      throw lockError(
+        "session-busy",
+        `session is already in use by job ${existing.jobId}`,
+        { jobId: existing.jobId }
+      );
+    }
+  });
+}
+async function releaseSessionLock(root, sessionId, jobId) {
+  const sessionHash = createHash2("sha256").update(sessionId).digest("hex");
+  const directory = path3.join(root, "locks", "sessions");
+  const lockPath = path3.join(directory, `${sessionHash}.json`);
+  return withJobLock(directory, async () => {
+    let existing;
+    try {
+      existing = await readJsonFile(lockPath);
+    } catch (error62) {
+      if (error62?.reason === "lock-not-found") return false;
+      throw error62;
+    }
+    if (existing.jobId !== jobId) return false;
+    await unlink2(lockPath).catch(() => {
+    });
+    return true;
+  });
+}
+
 // src/delegate.js
-import process4 from "node:process";
-import path4 from "node:path";
+import process6 from "node:process";
+import path7 from "node:path";
 import { pathToFileURL } from "node:url";
 import { statSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile as readFile3 } from "node:fs/promises";
 
 // src/acp-client.js
 import { spawn } from "node:child_process";
@@ -19919,8 +20688,8 @@ function createRequestRouter({ respond, respondError, onCreatePlan, onTodos, mod
 
 // src/spawn.js
 import { existsSync } from "node:fs";
-import path from "node:path";
-import process2 from "node:process";
+import path4 from "node:path";
+import process4 from "node:process";
 function splitArgs(raw) {
   const args = [];
   const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
@@ -19930,7 +20699,7 @@ function splitArgs(raw) {
   return args;
 }
 var WIN32_DROPPED_ENV = /* @__PURE__ */ new Set(["MSYSTEM", "SHELL"]);
-function agentEnv(env = process2.env) {
+function agentEnv(env = process4.env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !WIN32_DROPPED_ENV.has(key.toUpperCase())));
 }
 function powerShellQuote(value) {
@@ -19958,19 +20727,19 @@ function windowsPowerShellSpawn(command, args) {
   };
 }
 function defaultAgentCommand() {
-  if (process2.platform !== "win32") return "cursor-agent";
-  const localAppData = process2.env.LOCALAPPDATA;
+  if (process4.platform !== "win32") return "cursor-agent";
+  const localAppData = process4.env.LOCALAPPDATA;
   if (localAppData) {
-    const localLauncher = path.win32.join(localAppData, "cursor-agent", "cursor-agent.ps1");
+    const localLauncher = path4.win32.join(localAppData, "cursor-agent", "cursor-agent.ps1");
     if (existsSync(localLauncher)) return localLauncher;
   }
   return "cursor-agent";
 }
 function resolveAcpSpawn(launcherArgs) {
-  const configuredCommand = process2.env.ACP_AGENT_COMMAND;
+  const configuredCommand = process4.env.ACP_AGENT_COMMAND;
   const command = configuredCommand || defaultAgentCommand();
-  const args = launcherArgs || (process2.env.ACP_AGENT_ARGS ? splitArgs(process2.env.ACP_AGENT_ARGS) : ["acp"]);
-  if (process2.platform === "win32") {
+  const args = launcherArgs || (process4.env.ACP_AGENT_ARGS ? splitArgs(process4.env.ACP_AGENT_ARGS) : ["acp"]);
+  if (process4.platform === "win32") {
     const isPowerShellScript = /\.ps1$/i.test(command);
     if (configuredCommand && !isPowerShellScript) {
       return {
@@ -19985,15 +20754,15 @@ function resolveAcpSpawn(launcherArgs) {
 }
 
 // src/proc.js
-import process3 from "node:process";
+import process5 from "node:process";
 import { execFile } from "node:child_process";
 function isChildAlive(child) {
   return child && child.exitCode === null && child.signalCode === null;
 }
-var DETACHED = process3.platform !== "win32";
+var DETACHED = process5.platform !== "win32";
 async function treeKill(pid, { childAlive = true } = {}) {
   if (!pid) return;
-  if (process3.platform === "win32") {
+  if (process5.platform === "win32") {
     if (!childAlive) return;
     await /** @type {Promise<void>} */
     new Promise((resolve) => {
@@ -20002,12 +20771,12 @@ async function treeKill(pid, { childAlive = true } = {}) {
     return;
   }
   try {
-    process3.kill(-pid, "SIGKILL");
+    process5.kill(-pid, "SIGKILL");
   } catch {
   }
   if (childAlive) {
     try {
-      process3.kill(pid, "SIGKILL");
+      process5.kill(pid, "SIGKILL");
     } catch {
     }
   }
@@ -20015,12 +20784,12 @@ async function treeKill(pid, { childAlive = true } = {}) {
 
 // src/version.js
 import { existsSync as existsSync2, readFileSync } from "node:fs";
-import path2 from "node:path";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 function readVersionFromModuleUrl(metaUrl = import.meta.url) {
-  const parentDir = path2.resolve(path2.dirname(fileURLToPath(metaUrl)), "..");
+  const parentDir = path5.resolve(path5.dirname(fileURLToPath(metaUrl)), "..");
   for (const filename of ["package.json", "plugin.json"]) {
-    const candidate = path2.join(parentDir, filename);
+    const candidate = path5.join(parentDir, filename);
     if (!existsSync2(candidate)) continue;
     const parsed = JSON.parse(readFileSync(candidate, "utf8"));
     if (typeof parsed?.version === "string" && parsed.version.length > 0) {
@@ -20037,13 +20806,6 @@ function readVersionSafe() {
   }
 }
 var VERSION = readVersionSafe();
-
-// src/errors.js
-function makeError(reason, message) {
-  const err = new Error(message);
-  err.reason = reason;
-  return err;
-}
 
 // src/acp-client.js
 var STDERR_CAP = 64 * 1024;
@@ -20250,138 +21012,16 @@ var AcpClient = class extends EventEmitter {
   }
 };
 
-// src/session-supervisor.js
-var DEFAULT_HARD_CAP_MS = 6 * 60 * 60 * 1e3;
-var SessionSupervisor = class {
-  constructor(client, {
-    handshakeMs = 6e4,
-    hardCapMs = DEFAULT_HARD_CAP_MS,
-    idleMs = 0
-  } = {}) {
-    this.client = client;
-    this.handshakeMs = handshakeMs;
-    this.hardCapMs = hardCapMs;
-    this.idleMs = idleMs > 0 ? idleMs : 0;
-    this.sessionId = null;
-    this.lastActivityAt = Date.now();
-    this._idleTimer = null;
-    this._handshakeTimer = null;
-    this._hardCapTimer = null;
-    this._armed = false;
-    this._settled = false;
-    this._promptStarted = false;
-    this._guardReject = null;
-    this._onActivity = () => {
-      this.lastActivityAt = Date.now();
-      this._resetIdle();
-    };
-    this._onExit = (info) => {
-      this._trip(
-        "agent-exit",
-        // Kept whole, for the reason acp-client.js states where it builds the same message.
-        `agent exited (code=${info.code}${info.signal ? ", signal=" + info.signal : ""})${info.stderr ? ": " + String(info.stderr) : ""}`
-      );
-    };
-  }
-  setSessionId(sessionId) {
-    this.sessionId = sessionId;
-  }
-  msSinceActivity() {
-    return Date.now() - this.lastActivityAt;
-  }
-  arm() {
-    if (this._armed) return;
-    this._armed = true;
-    this.client.on("activity", this._onActivity);
-    this.client.on("exit", this._onExit);
-    this._hardCapTimer = setTimeout(() => {
-      this._trip("hard-cap", `Session hard-cap exceeded after ${this.hardCapMs}ms`);
-    }, this.hardCapMs);
-    this._handshakeTimer = setTimeout(() => {
-      this._trip("handshake-timeout", `Agent handshake timeout after ${this.handshakeMs}ms (no prompt in flight)`);
-    }, this.handshakeMs);
-  }
-  // The handshake is strict request/response, so silence there is real evidence of a
-  // wedged agent. Once the prompt is in flight that stops being true, and the deadline
-  // must come off.
-  promptStarted() {
-    if (this._promptStarted) return;
-    this._promptStarted = true;
-    clearTimeout(this._handshakeTimer);
-    this._handshakeTimer = null;
-    this._resetIdle();
-  }
-  disarm() {
-    if (!this._armed) return;
-    this._armed = false;
-    this.client.off("activity", this._onActivity);
-    this.client.off("exit", this._onExit);
-    clearTimeout(this._idleTimer);
-    clearTimeout(this._handshakeTimer);
-    clearTimeout(this._hardCapTimer);
-    this._idleTimer = null;
-    this._handshakeTimer = null;
-    this._hardCapTimer = null;
-  }
-  _resetIdle() {
-    clearTimeout(this._idleTimer);
-    this._idleTimer = null;
-    if (!this.idleMs || !this._promptStarted || !this._armed || this._settled) return;
-    this._idleTimer = setTimeout(() => {
-      this._trip("idle-timeout", `Session idle timeout after ${this.idleMs}ms`);
-    }, this.idleMs);
-  }
-  abort() {
-    this._trip("aborted", "delegation aborted by MCP host");
-  }
-  exceedBudget(detail) {
-    this._trip("budget-exceeded", "Execution budget exceeded: " + detail.kind + " (limit=" + detail.limit + ", observed=" + detail.observed + "). Review evidence before resuming.");
-  }
-  _trip(reason, message) {
-    if (this._settled) return;
-    this._settled = true;
-    this.disarm();
-    const err = makeError(reason, message);
-    if (reason === "idle-timeout" || reason === "handshake-timeout" || reason === "hard-cap" || reason === "aborted" || reason === "budget-exceeded") {
-      if (this.sessionId) {
-        try {
-          Promise.resolve(this.client.cancel(this.sessionId)).catch(() => {
-          });
-        } catch {
-        }
-      }
-    }
-    this._guardReject?.(err);
-  }
-  finish() {
-    this.disarm();
-  }
-  supervise(work) {
-    this.arm();
-    const guard = new Promise((_, reject) => {
-      this._guardReject = reject;
-    });
-    const run = Promise.resolve().then(work);
-    return Promise.race([run, guard]).finally(() => {
-      this._guardReject = null;
-      if (!this._settled) {
-        this._settled = true;
-        this.disarm();
-      }
-    });
-  }
-};
-
 // src/agent-reported-files.js
-import path3 from "node:path";
+import path6 from "node:path";
 function relativize(abs, workspace) {
   if (!workspace) return abs;
-  const r = path3.relative(workspace, abs);
-  if (!r || r.startsWith("..") || path3.isAbsolute(r)) return abs;
-  return r.split(path3.sep).join("/");
+  const r = path6.relative(workspace, abs);
+  if (!r || r.startsWith("..") || path6.isAbsolute(r)) return abs;
+  return r.split(path6.sep).join("/");
 }
 function normalizeAgentReportedFiles(paths, workspace) {
-  const abs = paths.map((p) => workspace ? path3.resolve(workspace, p) : path3.resolve(p));
+  const abs = paths.map((p) => workspace ? path6.resolve(workspace, p) : path6.resolve(p));
   return [...new Set(abs)].map((f) => relativize(f, workspace));
 }
 
@@ -20610,101 +21250,12 @@ function unsupportedWarning(model, { arg }) {
   return `model ${model} has no ${arg} option; the requested value was ignored`;
 }
 
-// src/execution-observer.js
-import { createHash } from "node:crypto";
-var executionBudgetSchema = external_exports.object({
-  maxRuntimeMs: external_exports.number().int().min(1).max(864e5).optional().describe("Prompt runtime budget in milliseconds. For durable start, omitted maxRuntimeMs defaults to six hours; for synchronous delegate, the six-hour hard cap is separate. Both are independent of host transport timeouts."),
-  maxToolCalls: external_exports.number().int().min(1).max(1e5).optional().describe("Optional ceiling on distinct tool calls in this turn."),
-  maxRepeatedFailures: external_exports.number().int().min(1).max(1e3).optional().describe("Stop after this many ACP-failed attempts of the same command without an observed successful edit. Successful tests do not count.")
-}).strict();
-function redactCommand(value) {
-  return String(value).replace(/(\b(?:proxy-)?authorization\s*[:=]\s*["']?\s*(?:Bearer|Basic)\s+)[^"'\s;]+/gi, "$1[REDACTED]").replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[REDACTED]@").replace(/((?:--?|\b)(?:api[-_]?key|auth[-_]?token|access[-_]?token|token|password|passwd|secret|authorization)\b[\s=:]+)(?:"[^"]*"|'[^']*'|[^\s;]+)/gi, "$1[REDACTED]").replace(/(\b[A-Z_]*(?:TOKEN|PASSWORD|SECRET|API_KEY)[A-Z_]*\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s;]+)/gi, "$1[REDACTED]").slice(0, 2e3);
-}
-function createExecutionObserver(budget = {}) {
-  const calls = /* @__PURE__ */ new Map();
-  const failures = /* @__PURE__ */ new Map();
-  const lastCommands = [];
-  let toolCallCount = 0;
-  let commandCount = 0;
-  let exceeded = null;
-  const trip = (kind, observed) => {
-    if (!exceeded) exceeded = { kind, limit: budget[kind], observed };
-  };
-  const settle2 = (id, status) => {
-    if (!["completed", "failed", "cancelled"].includes(status)) return;
-    const call = calls.get(id);
-    if (!call) return;
-    call.status = status;
-    const record2 = lastCommands.find((c) => c.toolCallId === id);
-    if (record2) record2.status = status;
-    if (call.settled) return;
-    if (call.kind === "edit" && status === "completed") {
-      failures.clear();
-      call.settled = true;
-    }
-    if (!call.key) return;
-    call.settled = true;
-    if (status === "completed") failures.delete(call.key);
-    if (status === "failed") {
-      const count = (failures.get(call.key) || 0) + 1;
-      failures.set(call.key, count);
-      if (budget.maxRepeatedFailures && count >= budget.maxRepeatedFailures) trip("maxRepeatedFailures", count);
-    }
-  };
-  return {
-    record(up) {
-      const id = up.toolCallId;
-      if (!["tool_call", "tool_call_update"].includes(up.sessionUpdate) || id == null) return exceeded;
-      if (!calls.has(id)) {
-        toolCallCount++;
-        calls.set(id, { kind: up.kind, title: up.title, status: up.status || "pending", command: null, key: null, settled: false, isCommand: false });
-        if (budget.maxToolCalls && toolCallCount > budget.maxToolCalls) trip("maxToolCalls", toolCallCount);
-      }
-      const call = calls.get(id);
-      if (up.kind) call.kind = up.kind;
-      if (typeof up.title === "string") call.title = up.title;
-      if (typeof up.rawInput?.command === "string") call.command = up.rawInput.command;
-      if (call.kind === "execute") {
-        if (!call.isCommand) {
-          call.isCommand = true;
-          commandCount++;
-          lastCommands.push({ toolCallId: id, command: "(command input pending)", status: call.status });
-          if (lastCommands.length > 20) lastCommands.shift();
-        }
-        const raw = call.command ?? (typeof call.title === "string" && !/^`?\s*(?:shell|terminal|execute|run(?: command)?)\s*`?$/i.test(call.title) ? call.title : null);
-        if (raw) {
-          if (call.command) call.key = createHash("sha256").update(call.command.trim()).digest("hex");
-          const record2 = lastCommands.find((c) => c.toolCallId === id);
-          if (record2) record2.command = redactCommand(raw);
-        }
-      }
-      if (Array.isArray(up.content) && up.content.some((c) => c?.type === "diff" && typeof c.path === "string" && c.path)) failures.clear();
-      settle2(id, up.status || call.status);
-      return exceeded;
-    },
-    expire(elapsedMs) {
-      trip("maxRuntimeMs", elapsedMs);
-      return exceeded;
-    },
-    snapshot() {
-      return {
-        toolCallCount,
-        commandCount,
-        activeToolCallCount: [...calls.values()].filter((c) => !["completed", "failed", "cancelled"].includes(c.status)).length,
-        lastCommands: lastCommands.map((c) => ({ ...c })),
-        budgetExceeded: exceeded ? { ...exceeded } : null
-      };
-    }
-  };
-}
-
 // src/delegate.js
-var DEFAULT_MODEL = "composer-2.5";
 var ROUTED_MODEL = "default";
 var DEFAULT_HANDSHAKE_MS = 6e4;
 var DEFAULT_HEARTBEAT_MS = 3e4;
 function envMs(name, fallback) {
-  const raw = process4.env[name];
+  const raw = process6.env[name];
   if (raw === void 0) return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
@@ -20716,6 +21267,14 @@ function fmtDuration(ms) {
 function assertSpec(spec) {
   if (typeof spec === "string" && spec.trim() === "") {
     throw makeError("invalid-spec", "spec is empty. Provide a task brief.");
+  }
+}
+function assertModel(model) {
+  if (typeof model !== "string" || model.trim() === "") {
+    throw makeError(
+      "invalid-model",
+      "model is required. Call doctor({ deep: true }) to list available models and pass an explicit model id."
+    );
   }
 }
 function assertWorkspace(workspace) {
@@ -20744,11 +21303,11 @@ async function buildContextBlocks(contextFiles, workspace, client, warnings) {
   const blocks = [];
   const seen = /* @__PURE__ */ new Set();
   const notFound = [];
-  const root = path4.resolve(workspace || process4.cwd());
-  const identKey = (p) => process4.platform === "win32" ? p.toLowerCase() : p;
+  const root = path7.resolve(workspace || process6.cwd());
+  const identKey = (p) => process6.platform === "win32" ? p.toLowerCase() : p;
   for (const entry of contextFiles || []) {
     if (typeof entry !== "string" || !entry.trim()) continue;
-    const abs = path4.resolve(workspace || process4.cwd(), entry);
+    const abs = path7.resolve(workspace || process6.cwd(), entry);
     let canonical;
     try {
       canonical = realpathSync(abs);
@@ -20773,7 +21332,7 @@ async function buildContextBlocks(contextFiles, workspace, client, warnings) {
       warnings.push(`contextFile ${entry} skipped: not a file`);
       continue;
     }
-    const mimeType = IMAGE_MIME[path4.extname(canonical).toLowerCase()];
+    const mimeType = IMAGE_MIME[path7.extname(canonical).toLowerCase()];
     if (mimeType) {
       if (!client?.agentCapabilities?.promptCapabilities?.image) {
         warnings.push(`contextFile ${entry} skipped: this agent does not accept image prompts`);
@@ -20784,13 +21343,13 @@ async function buildContextBlocks(contextFiles, workspace, client, warnings) {
         continue;
       }
       try {
-        blocks.push({ type: "image", mimeType, data: (await readFile(canonical)).toString("base64") });
+        blocks.push({ type: "image", mimeType, data: (await readFile3(canonical)).toString("base64") });
       } catch (err) {
         warnings.push(`contextFile ${entry} skipped: could not read image (${err?.code || "read failed"})`);
       }
       continue;
     }
-    blocks.push({ type: "resource_link", uri: pathToFileURL(canonical).href, name: path4.basename(canonical) });
+    blocks.push({ type: "resource_link", uri: pathToFileURL(canonical).href, name: path7.basename(canonical) });
   }
   if (notFound.length) {
     warnings.push(
@@ -20879,7 +21438,7 @@ async function runDelegate({
   mode = "agent",
   resumeSessionId,
   workspace,
-  model = DEFAULT_MODEL,
+  model,
   fast = false,
   effort,
   context,
@@ -20905,6 +21464,8 @@ async function runDelegate({
   }
   assertWorkspace(workspace);
   assertSpec(spec);
+  assertModel(model);
+  model = model.trim();
   const budget = executionBudgetSchema.parse(executionBudget ?? {});
   const execution = createExecutionObserver(budget);
   const promptText = spec;
@@ -21267,558 +21828,6 @@ Last ACP frame ${age} ago${state.lastToolLabel ? `; last tool call: ${state.last
     if (stopClientOnFinish) Promise.resolve(client.stop()).catch(() => {
     });
   }
-}
-
-// src/job-contract.js
-var JOB_STATUSES = Object.freeze([
-  "queued",
-  "starting",
-  "running",
-  "cancelling",
-  "succeeded",
-  "failed",
-  "cancelled",
-  "interrupted"
-]);
-var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
-  "succeeded",
-  "failed",
-  "cancelled",
-  "interrupted"
-]);
-var UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-function isTerminalJobStatus(status) {
-  return typeof status === "string" && TERMINAL_STATUSES.has(status);
-}
-var jobIdSchema = external_exports.string().regex(UUID_V4_RE, "jobId must be a UUID v4");
-var waitInputSchema = external_exports.object({
-  jobId: jobIdSchema,
-  afterRevision: external_exports.number().int().min(0).max(2147483647).optional(),
-  timeoutMs: external_exports.number().int().min(0).max(3e4).default(2e4)
-});
-var jobsInputSchema = external_exports.object({
-  includeArchived: external_exports.boolean().default(false).describe("Include jobs previously archived with the archive tool."),
-  limit: external_exports.number().int().min(1).max(100).default(50).describe("Maximum number of most recent jobs to return.")
-});
-var archiveInputSchema = external_exports.object({
-  jobId: jobIdSchema
-});
-var purgeInputSchema = external_exports.object({
-  jobId: jobIdSchema,
-  confirm: external_exports.boolean().default(false).describe("Must be true to permanently delete this terminal job and its local evidence.")
-});
-var delegateInputSchema = external_exports.object({
-  executionBudget: executionBudgetSchema.optional().describe("Optional per-task stop conditions. Omitted limits add no restriction; SSH/SCP and remote work stay available. A budget stop is failed/budget-exceeded, not successful delivery."),
-  spec: external_exports.string().trim().min(1, "spec must not be blank").describe("Task brief: goal, scope, fixed decisions quoted exactly, acceptance criteria. Sent as written. Point at files to read rather than pasting code, or attach them with contextFiles."),
-  mode: external_exports.enum(["agent", "plan", "ask"]).default("agent").describe("agent implements; plan and ask are instructions to the agent, not limits."),
-  resumeSessionId: external_exports.string().optional().describe("Continue an existing ACP session."),
-  workspace: external_exports.string().trim().min(1, "workspace must not be blank").describe("The agent's working directory, not a limit. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call."),
-  model: external_exports.string().trim().min(1, "model must be a non-empty string").default(DEFAULT_MODEL).describe("Bare ACP family id, version included: composer-2.5, grok-4.5, claude-opus-5, gpt-5.6-sol. doctor deep:true lists every id."),
-  fast: external_exports.boolean().default(false).describe("Fast tier; higher cost \u2014 only when the user asks."),
-  effort: external_exports.string().trim().min(1).optional().describe("Exact Cursor thinking-effort value for the selected model. Values differ per model and some expose no effort option; invalid values fail before the prompt and name the accepted set. Pass only when the user asks for Cursor effort \u2014 the host's own reasoning setting is unrelated."),
-  context: external_exports.string().trim().min(1).optional().describe("Context window size; gpt-5.x accepts 272k and 1m. Do not pass speculatively."),
-  contextFiles: external_exports.array(external_exports.string()).optional().describe("Paths to attach instead of pasting contents into spec. Text becomes references the agent may open; images (png/jpg/gif/webp, <5MB) are sent inline. Relative paths resolve against workspace but are not limited to it. Skips are reported in protocolWarnings, never fatal.")
-});
-var startInputSchema = delegateInputSchema.extend({
-  clientRequestId: external_exports.string().trim().min(1).max(200).optional().describe("Stable caller-generated idempotency key. Reuse it when retrying an uncertain start response.")
-});
-var JOB_SNAPSHOT_FIELDS = Object.freeze([
-  "jobId",
-  "status",
-  "revision",
-  "clientRequestId",
-  "sessionId",
-  "phase",
-  "createdAt",
-  "startedAt",
-  "updatedAt",
-  "finishedAt",
-  "heartbeatAt",
-  "lastActivityAt",
-  "lastToolLabel",
-  "todoProgress",
-  "filesReportedByEditTools",
-  "cancelRequested",
-  "localTermination",
-  "remoteTermination",
-  "errorSummary",
-  "execution",
-  "completion",
-  "resultComplete",
-  "continuesAfterHostExit",
-  "archivedAt",
-  "purging"
-]);
-
-// src/job-store.js
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  openSync,
-  writeSync
-} from "node:fs";
-import {
-  mkdir,
-  open as open2,
-  readFile as readFile2,
-  rename,
-  rm,
-  unlink
-} from "node:fs/promises";
-import path6 from "node:path";
-import process5 from "node:process";
-
-// src/job-paths.js
-import path5 from "node:path";
-function jobDirectory(root, jobId) {
-  const parsed = jobIdSchema.safeParse(jobId);
-  if (!parsed.success) {
-    const error62 = (
-      /** @type {Error & { reason: string }} */
-      new Error("jobId must be a UUID v4")
-    );
-    error62.reason = "invalid-job-id";
-    throw error62;
-  }
-  const resolvedRoot = path5.resolve(root);
-  const resolvedJob = path5.resolve(resolvedRoot, jobId);
-  if (path5.dirname(resolvedJob) !== resolvedRoot) {
-    const error62 = (
-      /** @type {Error & { reason: string }} */
-      new Error("job path escaped the configured state directory")
-    );
-    error62.reason = "invalid-job-id";
-    throw error62;
-  }
-  return resolvedJob;
-}
-
-// src/job-store.js
-var EVENT_LOG_MAX_BYTES = 1e6;
-var LOCK_TIMEOUT_MS = 5e3;
-var LOCK_STALE_MS = 3e4;
-var ATOMIC_RENAME_RETRY_MS = 1e3;
-function makeJobStoreError(reason, message, filePath) {
-  const error62 = (
-    /** @type {Error & { reason: string, path?: string }} */
-    new Error(message)
-  );
-  error62.reason = reason;
-  if (filePath) error62.path = filePath;
-  return error62;
-}
-function timestamp(now = () => (/* @__PURE__ */ new Date()).toISOString()) {
-  return now();
-}
-async function renameAtomic(source, destination) {
-  const deadline = Date.now() + ATOMIC_RENAME_RETRY_MS;
-  while (true) {
-    try {
-      await rename(source, destination);
-      return;
-    } catch (error62) {
-      const code = (
-        /** @type {NodeJS.ErrnoException} */
-        error62.code
-      );
-      if (process5.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(String(code)) || Date.now() >= deadline) {
-        throw error62;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
-}
-async function writeJsonAtomic(filePath, value, options = {}) {
-  const directory = path6.dirname(filePath);
-  await mkdir(directory, { recursive: true, mode: 448 });
-  const temporary = path6.join(
-    directory,
-    `.${path6.basename(filePath)}.${process5.pid}.${randomUUID()}.tmp`
-  );
-  const mode = options.mode ?? 384;
-  let handle;
-  try {
-    handle = await open2(temporary, "wx", mode);
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}
-`, "utf8");
-    await handle.sync();
-    await handle.close();
-    handle = void 0;
-    await renameAtomic(temporary, filePath);
-  } catch (error62) {
-    if (handle) await handle.close().catch(() => {
-    });
-    await rm(temporary, { force: true }).catch(() => {
-    });
-    throw error62;
-  }
-}
-async function readJson(filePath) {
-  let body;
-  try {
-    body = await readFile2(filePath, "utf8");
-  } catch (error62) {
-    if (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "ENOENT"
-    ) {
-      throw makeJobStoreError("job-not-found", `job state not found: ${filePath}`, filePath);
-    }
-    throw error62;
-  }
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw makeJobStoreError("state-corrupt", `corrupt JSON state: ${filePath}`, filePath);
-  }
-}
-function processIsAlive(pid) {
-  try {
-    process5.kill(pid, 0);
-    return true;
-  } catch (error62) {
-    return (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "EPERM"
-    );
-  }
-}
-async function withJobLock(directory, operation, options = {}) {
-  await mkdir(directory, { recursive: true, mode: 448 });
-  const lockPath = path6.join(directory, "state.lock");
-  const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
-  const staleMs = options.staleMs ?? LOCK_STALE_MS;
-  const now = options.now ?? (() => (/* @__PURE__ */ new Date()).toISOString());
-  const deadline = Date.now() + timeoutMs;
-  let acquired = false;
-  while (!acquired) {
-    try {
-      const lock = await open2(lockPath, "wx", 384);
-      await lock.writeFile(JSON.stringify({
-        pid: process5.pid,
-        hostname: process5.env.COMPUTERNAME || null,
-        acquiredAt: now()
-      }));
-      await lock.sync();
-      await lock.close();
-      acquired = true;
-      break;
-    } catch (error62) {
-      const code = (
-        /** @type {NodeJS.ErrnoException} */
-        error62.code
-      );
-      if (code !== "EEXIST" && code !== "EPERM" && code !== "EBUSY") throw error62;
-    }
-    let owner;
-    try {
-      owner = JSON.parse(await readFile2(lockPath, "utf8"));
-    } catch {
-    }
-    const ownerAge = Date.now() - Date.parse(owner?.acquiredAt || "");
-    if (Number.isFinite(ownerAge) && ownerAge > staleMs && !processIsAlive(owner?.pid)) {
-      await unlink(lockPath).catch(() => {
-      });
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw makeJobStoreError(
-        "job-lock-timeout",
-        `timed out waiting for job lock: ${lockPath}`,
-        lockPath
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  try {
-    return await operation();
-  } finally {
-    await unlink(lockPath).catch(() => {
-    });
-  }
-}
-async function updateJobState(root, jobId, updater, options = {}) {
-  const directory = jobDirectory(root, jobId);
-  return withJobLock(directory, async () => {
-    const current = await readJson(path6.join(directory, "state.json"));
-    const patch = await updater(structuredClone(current));
-    if (!patch || typeof patch !== "object") {
-      throw makeJobStoreError("invalid-state-update", "state updater must return an object");
-    }
-    const next = {
-      ...current,
-      ...patch,
-      jobId,
-      revision: Number(current.revision || 0) + 1,
-      updatedAt: timestamp(options.now)
-    };
-    await writeJsonAtomic(path6.join(directory, "state.json"), next);
-    return next;
-  }, options);
-}
-async function readJobState(root, jobId) {
-  return readJson(path6.join(jobDirectory(root, jobId), "state.json"));
-}
-async function readJobCancelRequest(root, jobId) {
-  const cancelPath = path6.join(jobDirectory(root, jobId), "cancel.json");
-  try {
-    return JSON.parse(await readFile2(cancelPath, "utf8"));
-  } catch (error62) {
-    if (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "ENOENT"
-    ) {
-      return null;
-    }
-    if (error62 instanceof SyntaxError) {
-      throw makeJobStoreError("cancel-corrupt", `corrupt cancellation request: ${cancelPath}`, cancelPath);
-    }
-    throw error62;
-  }
-}
-async function appendJobEvent(root, jobId, event, options = {}) {
-  const directory = jobDirectory(root, jobId);
-  const logPath = path6.join(directory, "events.ndjson");
-  const maxBytes = options.maxBytes ?? EVENT_LOG_MAX_BYTES;
-  return withJobLock(directory, async () => {
-    let existing = [];
-    try {
-      existing = (await readFile2(logPath, "utf8")).split("\n").filter(Boolean);
-    } catch (error62) {
-      if (
-        /** @type {NodeJS.ErrnoException} */
-        error62.code !== "ENOENT"
-      ) throw error62;
-    }
-    const next = JSON.stringify(event);
-    const currentBytes = existing.length ? Buffer.byteLength(existing.join("\n")) + 1 : 0;
-    if (currentBytes + Buffer.byteLength(next) + 1 <= maxBytes) {
-      existing.push(next);
-    } else {
-      const marker = JSON.stringify({
-        type: "log-truncated",
-        at: timestamp(options.now),
-        maxBytes
-      });
-      const kept = [];
-      let payload = `${marker}
-`;
-      for (const line of [...existing, next].reverse()) {
-        const candidate = `${line}
-${payload}`;
-        if (Buffer.byteLength(candidate) > maxBytes) break;
-        kept.unshift(line);
-        payload = candidate;
-      }
-      existing = [marker, ...kept];
-    }
-    await writeTextAtomic(logPath, `${existing.join("\n")}
-`);
-  }, options);
-}
-async function writeTextAtomic(filePath, body) {
-  const directory = path6.dirname(filePath);
-  const temporary = path6.join(
-    directory,
-    `.${path6.basename(filePath)}.${process5.pid}.${randomUUID()}.tmp`
-  );
-  let handle;
-  try {
-    handle = await open2(temporary, "wx", 384);
-    await handle.writeFile(body, "utf8");
-    await handle.sync();
-    await handle.close();
-    handle = void 0;
-    await renameAtomic(temporary, filePath);
-  } catch (error62) {
-    if (handle) await handle.close().catch(() => {
-    });
-    await rm(temporary, { force: true }).catch(() => {
-    });
-    throw error62;
-  }
-}
-async function writeResultFile(directory, jobId, result) {
-  const resultPath = path6.join(directory, "result.json");
-  let descriptor;
-  try {
-    descriptor = openSync(resultPath, "wx", 384);
-    const body = `${JSON.stringify(result, null, 2)}
-`;
-    writeSync(descriptor, body, null, "utf8");
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = void 0;
-  } catch (error62) {
-    if (descriptor != null) {
-      try {
-        closeSync(descriptor);
-      } catch {
-      }
-    }
-    if (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "EEXIST"
-    ) {
-      throw makeJobStoreError("result-exists", `job result already exists: ${jobId}`, resultPath);
-    }
-    throw error62;
-  }
-  return result;
-}
-async function writeJobResultOnce(root, jobId, result) {
-  const directory = jobDirectory(root, jobId);
-  return withJobLock(directory, () => writeResultFile(directory, jobId, result));
-}
-async function commitJobTerminal(root, jobId, builder, options = {}) {
-  const directory = jobDirectory(root, jobId);
-  return withJobLock(directory, async () => {
-    const current = await readJson(path6.join(directory, "state.json"));
-    const cancel = await readJobCancelRequest(root, jobId);
-    const built = await builder({ state: structuredClone(current), cancel });
-    if (!built?.outcome || typeof built.outcome !== "object") {
-      throw makeJobStoreError("invalid-terminal-result", "terminal result builder must return an outcome");
-    }
-    await writeResultFile(directory, jobId, built.outcome);
-    const finishedAt = built.statePatch?.finishedAt || built.outcome.finishedAt || timestamp(options.now);
-    const next = {
-      ...current,
-      ...built.statePatch,
-      jobId,
-      status: built.outcome.status,
-      revision: Number(current.revision || 0) + 1,
-      updatedAt: timestamp(options.now),
-      finishedAt
-    };
-    await writeJsonAtomic(path6.join(directory, "state.json"), next);
-    return { outcome: built.outcome, state: next, cancel };
-  }, options);
-}
-
-// src/job-locks.js
-var SESSION_STALE_MS = 3e4;
-function canonicalDelegateRequest(request) {
-  const withoutCallerKey = { ...request };
-  delete withoutCallerKey.clientRequestId;
-  return delegateInputSchema.parse(withoutCallerKey);
-}
-function processIsAlive2(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process6.kill(pid, 0);
-    return true;
-  } catch (error62) {
-    return (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "EPERM"
-    );
-  }
-}
-function lockError(reason, message, extra = {}) {
-  return Object.assign(new Error(message), { reason, ...extra });
-}
-async function createJsonExclusive(filePath, value) {
-  await mkdir2(path7.dirname(filePath), { recursive: true, mode: 448 });
-  const handle = await open3(filePath, "wx", 384);
-  try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}
-`, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-async function readJsonFile(filePath) {
-  let body;
-  try {
-    body = await readFile3(filePath, "utf8");
-  } catch (error62) {
-    if (
-      /** @type {NodeJS.ErrnoException} */
-      error62.code === "ENOENT"
-    ) {
-      throw lockError("lock-not-found", `lock file does not exist: ${filePath}`);
-    }
-    throw error62;
-  }
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw lockError("lock-corrupt", `corrupt lock file: ${filePath}`);
-  }
-}
-async function claimSessionLock(options) {
-  if (typeof options.sessionId !== "string" || !options.sessionId) {
-    throw lockError("invalid-session-id", "sessionId must be a non-empty string");
-  }
-  const jobId = jobIdSchema.parse(options.jobId);
-  const now = options.now ?? (() => (/* @__PURE__ */ new Date()).toISOString());
-  const staleMs = options.staleMs ?? SESSION_STALE_MS;
-  const sessionHash = createHash2("sha256").update(options.sessionId).digest("hex");
-  const directory = path7.join(options.root, "locks", "sessions");
-  const lockPath = path7.join(directory, `${sessionHash}.json`);
-  return withJobLock(directory, async () => {
-    while (true) {
-      const record2 = {
-        jobId,
-        sessionHash,
-        ownerPid: process6.pid,
-        acquiredAt: now()
-      };
-      try {
-        await createJsonExclusive(lockPath, record2);
-        return record2;
-      } catch (error62) {
-        if (
-          /** @type {NodeJS.ErrnoException} */
-          error62.code !== "EEXIST"
-        ) throw error62;
-      }
-      const existing = await readJsonFile(lockPath);
-      jobIdSchema.parse(existing.jobId);
-      if (existing.jobId === jobId) return existing;
-      try {
-        const holder = await readJobState(options.root, existing.jobId);
-        if (isTerminalJobStatus(holder.status)) {
-          await unlink2(lockPath).catch(() => {
-          });
-          continue;
-        }
-      } catch (error62) {
-        if (error62?.reason !== "job-not-found") throw error62;
-        const age = Date.now() - Date.parse(existing.acquiredAt || "");
-        if (Number.isFinite(age) && age > staleMs && !processIsAlive2(existing.ownerPid)) {
-          await unlink2(lockPath).catch(() => {
-          });
-          continue;
-        }
-      }
-      throw lockError(
-        "session-busy",
-        `session is already in use by job ${existing.jobId}`,
-        { jobId: existing.jobId }
-      );
-    }
-  });
-}
-async function releaseSessionLock(root, sessionId, jobId) {
-  const sessionHash = createHash2("sha256").update(sessionId).digest("hex");
-  const directory = path7.join(root, "locks", "sessions");
-  const lockPath = path7.join(directory, `${sessionHash}.json`);
-  return withJobLock(directory, async () => {
-    let existing;
-    try {
-      existing = await readJsonFile(lockPath);
-    } catch (error62) {
-      if (error62?.reason === "lock-not-found") return false;
-      throw error62;
-    }
-    if (existing.jobId !== jobId) return false;
-    await unlink2(lockPath).catch(() => {
-    });
-    return true;
-  });
 }
 
 // src/job-runner.js

@@ -13,6 +13,7 @@ import { createJob, updateJobState } from "../src/job-store.js";
 const request = {
   spec: "implement a bounded change",
   workspace: "C:\\work",
+  model: "composer-2.5",
 };
 
 async function makeRoot(t) {
@@ -34,6 +35,7 @@ test("same clientRequestId and normalized request return the same job", async (t
     request: {
       workspace: "C:\\work",
       spec: "implement a bounded change",
+      model: "composer-2.5",
     },
   });
 

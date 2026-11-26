@@ -5,7 +5,9 @@ import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { AcpClient } from "../src/acp-client.js";
 import { DEFAULT_HARD_CAP_MS, SessionSupervisor } from "../src/session-supervisor.js";
-import { runDelegate } from "../src/delegate.js";
+import { runDelegate as rawRunDelegate } from "../src/delegate.js";
+
+const runDelegate = (opts) => rawRunDelegate({ model: "composer-2.5", ...opts });
 
 // Mid-turn idle detection is opt-in, so tests that exercise it pass idleMs explicitly.
 // handshakeMs is deliberately generous: these tests exercise idle/hard-cap, not the handshake

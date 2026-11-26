@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { AcpClient } from "../src/acp-client.js";
-import { DEFAULT_MODEL, runDelegate as realRunDelegate } from "../src/delegate.js";
+import { runDelegate as realRunDelegate } from "../src/delegate.js";
 import { runDelegateTool, buildServer, delegateInputSchema, installSignalCleanup } from "../src/server.js";
 
 // Every tool returns its payload as one compact JSON text block and no structuredContent, so
@@ -38,7 +38,7 @@ test("a finished delegation does not evict a concurrent one holding the same ses
     await new Promise((r) => setTimeout(r, delayMs));
     return { result: "ok", sessionId: "sess-shared" };
   };
-  const args = { spec: "task", mode: "agent", model: DEFAULT_MODEL, fast: false };
+  const args = { spec: "task", mode: "agent", model: "composer-2.5", fast: false };
   const slow = runDelegateTool({ args, extra: {}, runDelegate: mkDelegate(300), inFlight, seenSessions });
   const quick = runDelegateTool({ args, extra: {}, runDelegate: mkDelegate(25), inFlight, seenSessions });
 
@@ -139,11 +139,11 @@ test('delegate tool trims whitespace from model before runDelegate', async () =>
   }
 });
 
-test('delegate tool defaults model to composer-2.5 when omitted', async () => {
+test('delegate tool rejects omitted or blank model before runDelegate', async () => {
   const captured = [];
   const runDelegate = async (args) => {
     captured.push(args);
-    return { result: "ok", stopReason: "end_turn", sessionId: "sess-default-model", filesReportedByEditTools: [] };
+    return { result: "ok", stopReason: "end_turn", sessionId: "sess-no-default-model", filesReportedByEditTools: [] };
   };
   const server = buildServer({ runDelegate });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
@@ -151,9 +151,11 @@ test('delegate tool defaults model to composer-2.5 when omitted', async () => {
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "x", mode: "agent" } });
-    assert.equal(captured.length, 1);
-    assert.equal(captured[0].model, "composer-2.5");
+    const omitted = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "x", mode: "agent" } });
+    assert.equal(omitted.isError, true);
+    const blank = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "x", mode: "agent", model: "   " } });
+    assert.equal(blank.isError, true);
+    assert.equal(captured.length, 0);
   } finally {
     await client.close();
   }
@@ -228,9 +230,13 @@ test("server advertises instructions, output schemas, and conservative tool anno
     // must teach prose-question → resume, not sell elicitation.
     assert.match(tools.delegate.description, /Clarifying questions arrive as prose.*resumeSessionId/i);
     assert.ok(!/uses MCP elicitation/i.test(tools.delegate.description));
-    assert.ok(tools.delegate.description.includes(DEFAULT_MODEL));
-    assert.equal(delegateInputSchema.parse({ spec: "x", workspace: "." }).model, DEFAULT_MODEL);
-    assert.equal(delegateInputSchema.parse({ spec: "x", workspace: ".", effort: "  xhigh  " }).effort, "xhigh");
+    assert.match(tools.delegate.description, /explicit model.*no default/i);
+    assert.match(tools.delegate.description, /doctor\(\{\s*deep:\s*true\s*\}\)/);
+    assert.match(tools.doctor.description, /deep:\s*true.*available models/i);
+    assert.ok(tools.delegate.inputSchema.required.includes("model"));
+    assert.equal(delegateInputSchema.safeParse({ spec: "x", workspace: "." }).success, false);
+    assert.equal(delegateInputSchema.parse({ spec: "x", workspace: ".", model: "  composer-2.5  " }).model, "composer-2.5");
+    assert.equal(delegateInputSchema.parse({ spec: "x", workspace: ".", model: "composer-2.5", effort: "  xhigh  " }).effort, "xhigh");
     // Required, not defaulted: the server's own cwd under npx or a plugin launch is a cache
     // directory or the user's home, and a defaulted workspace sent the agent there.
     assert.ok(!delegateInputSchema.safeParse({ spec: "x" }).success);
@@ -394,7 +400,7 @@ test("cancel tool cancels an in-flight delegation and cleans up", async () => {
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task", model: "composer-2.5" } });
     await ready;
     const cancelRes = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-live" } });
     assert.deepEqual(payload(cancelRes), { status: "cancelled", sessionId: "sess-live" });
@@ -432,7 +438,7 @@ test("cancel tool with force kills the agent when delegation does not settle", a
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task", model: "composer-2.5" } });
     await ready;
     const cancelRes = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-force-kill", force: true } });
     assert.equal(payload(cancelRes).status, "killed");
@@ -469,7 +475,7 @@ test("a plain cancel keeps the session cancellable, so force still escalates", a
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task", model: "composer-2.5" } });
     await ready;
     const first = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-escalate" } });
     assert.equal(payload(first).status, "cancelled");
@@ -506,7 +512,7 @@ test("force cancel reports cancelled and keeps the handle when no exit follows t
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "long task", model: "composer-2.5" } });
     await ready;
     const first = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-stubborn", force: true } });
     assert.equal(payload(first).status, "cancelled");
@@ -558,11 +564,11 @@ test("force cancel does not untrack a resume that registers during stop()", asyn
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const firstP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "first turn" } });
+    const firstP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "first turn", model: "composer-2.5" } });
     await ready1;
     const cancelP = client.callTool({ name: "cancel", arguments: { sessionId: "sess-race", force: true } });
     await inStop;
-    const secondP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "resume turn" } });
+    const secondP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "resume turn", model: "composer-2.5" } });
     await ready2;
     const killed = await cancelP;
     assert.equal(payload(killed).status, "killed");
@@ -599,7 +605,7 @@ test("cancel tool with force returns cancelled when delegation settles during gr
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "task" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "task", model: "composer-2.5" } });
     await ready;
     const cancelRes = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-force-settle", force: true } });
     assert.equal(payload(cancelRes).status, "cancelled");
@@ -630,7 +636,7 @@ test("cancel force kills a real stub agent whose prompt never finishes", async (
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "stream forever" } });
+    const delegateP = client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "stream forever", model: "composer-2.5" } });
     // Poll a plain cancel until the session registers (not-found → cancelled).
     const started = Date.now();
     let registered = false;
@@ -667,7 +673,7 @@ test("delegate output omits cancelRequested when no cancel was requested", async
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const res = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "short task" } });
+    const res = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "short task", model: "composer-2.5" } });
     assert.notEqual(res.isError, true);
     assert.equal("cancelRequested" in payload(res), false);
   } finally {
@@ -703,7 +709,7 @@ test("cancel distinguishes a finished session (not-running) from an unknown id (
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const delegateRes = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "task" } });
+    const delegateRes = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "task", model: "composer-2.5" } });
     assert.notEqual(delegateRes.isError, true);
 
     const finished = await client.callTool({ name: "cancel", arguments: { sessionId: "sess-finished" } });
@@ -777,7 +783,7 @@ test("delegate tool call survives malformed ACP plan frames end-to-end", async (
   const client = new Client({ name: "malformed-plan-e2e", version: "1.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const res = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "do the thing" } });
+    const res = await client.callTool({ name: "delegate", arguments: { workspace: process.cwd(), spec: "do the thing", model: "composer-2.5" } });
     assert.equal(res.isError ?? false, false, "completed work must not become an MCP error");
     const out = payload(res);
     assert.equal(out.result, "implemented");
@@ -933,7 +939,7 @@ test("a session still being resumed outlives an equally old one that was seen on
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
   const delegate = (args) =>
-    client.callTool({ name: "delegate", arguments: { spec: "x", workspace: process.cwd(), ...args } });
+    client.callTool({ name: "delegate", arguments: { spec: "x", workspace: process.cwd(), model: "composer-2.5", ...args } });
   try {
     await delegate({ resumeSessionId: "hot" });
     for (let i = 0; i < 400; i++) await delegate({});

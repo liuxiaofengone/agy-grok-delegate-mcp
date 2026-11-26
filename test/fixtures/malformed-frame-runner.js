@@ -5,6 +5,7 @@ import { runDelegate } from "../../src/delegate.js";
 
 const out = await runDelegate({
   spec: "task",
+  model: "composer-2.5",
   workspace: process.cwd(),
   hardCapMs: 5000,
   clientFactory: () => new AcpClient({

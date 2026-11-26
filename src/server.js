@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { DEFAULT_MODEL, runDelegate as runDelegateDefault } from "./delegate.js";
+import { runDelegate as runDelegateDefault } from "./delegate.js";
 import { runDoctor as runDoctorDefault } from "./doctor.js";
 import { VERSION, readPackageVersion } from "./version.js";
 import { DETACHED } from "./proc.js";
@@ -93,7 +93,7 @@ function rememberSession(set, id) {
 // Loaded at connect, before any tool schema is, so this carries only pre-call facts: what a
 // caller needs to decide whether to delegate at all. Call-time facts belong on the parameter
 // descriptions, read while the call is being written.
-export const SERVER_INSTRUCTIONS = `Delegate coding work to Cursor through the synchronous delegate tool by default. It can run for up to six hours. Use detached start only when the job must survive host/chat exit, run in parallel, or return a jobId immediately; detached jobs continue after host exit and have a six-hour runtime budget by default. Every permission the agent requests is auto-approved, in every mode: agent/plan/ask reach any file the user account can, and mode instructs the agent rather than limiting it. Scope workspace tightly and review the git diff after every run — filesReportedByEditTools carries only what the agent's edit tools reported; the diff is authoritative.`;
+export const SERVER_INSTRUCTIONS = `Delegate coding work to Cursor through the synchronous delegate tool by default. It can run for up to six hours. Always pass an explicit model (there is no default): run doctor({ deep: true }) to list available models and let the user select/confirm one before delegating unless already specified. Use detached start only when the job must survive host/chat exit, run in parallel, or return a jobId immediately; detached jobs continue after host exit and have a six-hour runtime budget by default. Every permission the agent requests is auto-approved, in every mode: agent/plan/ask reach any file the user account can, and mode instructs the agent rather than limiting it. Scope workspace tightly and review the git diff after every run — filesReportedByEditTools carries only what the agent's edit tools reported; the diff is authoritative.`;
 
 const planEntrySchema = z.object({
   content: z.string(),
@@ -367,7 +367,7 @@ export function buildServer({
     "delegate",
     {
       description:
-        `Default synchronous path: delegate a coding task to cursor-agent over ACP, with a six-hour default hard cap. Never shell out to cursor-agent — use this tool only. Auto-approves every permission the agent requests, in any mode and anywhere on disk. Clarifying questions arrive as prose in result — resume with resumeSessionId to answer. Keep model (${DEFAULT_MODEL}), fast and effort at their defaults unless the user explicitly asks. Use start only for work that must continue after host/chat exit, needs parallel detached execution, or needs an immediate jobId. See the delegate skill.`,
+        `Default synchronous path: delegate a coding task to cursor-agent over ACP, with a six-hour default hard cap. Never shell out to cursor-agent — use this tool only. Auto-approves every permission the agent requests, in any mode and anywhere on disk. Clarifying questions arrive as prose in result — resume with resumeSessionId to answer. Always pass an explicit model (no default): call doctor({ deep: true }) to list available models and confirm the choice with the user before delegating. Keep fast and effort at their defaults unless the user explicitly asks. Use start only for work that must continue after host/chat exit, needs parallel detached execution, or needs an immediate jobId. See the delegate skill.`,
       inputSchema: delegateInputSchema,
       annotations: {
         title: "Delegate coding task to Cursor",
@@ -384,7 +384,7 @@ export function buildServer({
     "start",
     {
       description:
-        "Advanced detached mode: start a durable Cursor job and return a jobId in under five seconds. It continuesAfterHostExit=true and runs locally for at most six hours by default (maxRuntimeMs=21600000). Prefer synchronous delegate for ordinary work; use start when work must survive host or chat exit, run in parallel, or return a jobId immediately. Use clientRequestId for an idempotent retry.",
+        "Advanced detached mode: start a durable Cursor job and return a jobId in under five seconds. Always pass an explicit model (no default; list available models via doctor({ deep: true }) and confirm first). It continuesAfterHostExit=true and runs locally for at most six hours by default (maxRuntimeMs=21600000). Prefer synchronous delegate for ordinary work; use start when work must survive host or chat exit, run in parallel, or return a jobId immediately. Use clientRequestId for an idempotent retry.",
       inputSchema: startInputSchema,
       annotations: {
         title: "Start durable Cursor delegation",
@@ -657,7 +657,7 @@ export function buildServer({
     "doctor",
     {
       description:
-        "Setup diagnostics: plugin version, MCP client capabilities, cursor-agent launcher resolution. Run when delegation fails or agent.found is false.",
+        "Setup diagnostics and model discovery: plugin version, MCP client capabilities, cursor-agent launcher resolution. Run with deep: true to list available models before delegating, or when delegation fails / agent.found is false.",
       inputSchema: {
         deep: z
           .boolean()

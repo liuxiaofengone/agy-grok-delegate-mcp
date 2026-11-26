@@ -16,7 +16,6 @@ import { effortSettings, optionsFrom, resolveEffort, unsupportedWarning } from "
 import { transcriptFrames } from "./jsonrpc.js";
 import { createExecutionObserver, executionBudgetSchema, redactCommand } from './execution-observer.js';
 
-export const DEFAULT_MODEL = "composer-2.5";
 // The one advertised id the agent resolves to a different model ("Auto"), so it is the one id
 // whose served model has to be read back off a config reply for effectiveModel.
 const ROUTED_MODEL = "default";
@@ -43,6 +42,17 @@ function fmtDuration(ms) {
 function assertSpec(spec) {
   if (typeof spec === "string" && spec.trim() === "") {
     throw makeError("invalid-spec", "spec is empty. Provide a task brief.");
+  }
+}
+
+// Required, never defaulted: callers must explicitly select a model (e.g. after checking
+// doctor({ deep: true })) rather than silently falling back to a hard-coded default.
+function assertModel(model) {
+  if (typeof model !== "string" || model.trim() === "") {
+    throw makeError(
+      "invalid-model",
+      "model is required. Call doctor({ deep: true }) to list available models and pass an explicit model id."
+    );
   }
 }
 
@@ -277,7 +287,7 @@ async function applyEffort(client, sessionId, model, value, modelOptions) {
  */
 export async function runDelegate({
   spec, mode = "agent", resumeSessionId, workspace,
-  model = DEFAULT_MODEL, fast = false, effort, context, contextFiles, clientFactory,
+  model, fast = false, effort, context, contextFiles, clientFactory,
   idleMs, handshakeMs, hardCapMs, timeoutMs,
   onClientReady, onSessionReady, onProgress, progressThrottleMs = 2000,
   heartbeatMs = DEFAULT_HEARTBEAT_MS,
@@ -293,6 +303,8 @@ export async function runDelegate({
   // Before the spawn: validating later costs a process, a handshake and a billed turn.
   assertWorkspace(workspace);
   assertSpec(spec);
+  assertModel(model);
+  model = model.trim();
   const budget = executionBudgetSchema.parse(executionBudget ?? {});
   const execution = createExecutionObserver(budget);
   const promptText = spec;

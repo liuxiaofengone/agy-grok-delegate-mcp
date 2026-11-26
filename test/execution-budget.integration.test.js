@@ -11,7 +11,7 @@ test('a persisted runtime budget survives an MCP restart and preserves its failu
   const log = join(root, 'acp.ndjson');
   const first = await connectLifecycleServer(root, log, { durationMs: 4000 });
   const started = payload(await first.client.callTool({ name: 'start', arguments: {
-    workspace: root, spec: 'harmless timer', clientRequestId: 'budget-once', executionBudget: { maxRuntimeMs: 300 },
+    workspace: root, spec: 'harmless timer', model: 'composer-2.5', clientRequestId: 'budget-once', executionBudget: { maxRuntimeMs: 300 },
   } }));
   await first.client.close();
   const second = await connectLifecycleServer(root, log);

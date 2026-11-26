@@ -12,6 +12,7 @@ test("e2e: delegate creates a file in a temp workspace", { skip: !RUN }, async (
   const out = await runDelegate({
     spec: "Create a file named hello.txt containing exactly the word: test",
     mode: "agent",
+    model: "composer-2.5",
     workspace: ws,
   });
   assert.equal(out.stopReason, undefined);

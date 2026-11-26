@@ -16,7 +16,7 @@ async function connected(overrides) {
   return client;
 }
 
-test("start applies the delegate defaults and returns one JSON text block", async () => {
+test("start applies the non-model delegate defaults and requires explicit model", async () => {
   let captured;
   const client = await connected({
     startJob: async ({ args }) => {
@@ -41,6 +41,7 @@ test("start applies the delegate defaults and returns one JSON text block", asyn
       arguments: {
         workspace: process.cwd(),
         spec: "bounded task",
+        model: "composer-2.5",
         clientRequestId: "request-1",
       },
     });
@@ -184,7 +185,7 @@ test("job tool failures are structured isError responses", async () => {
   try {
     const start = await client.callTool({
       name: "start",
-      arguments: { workspace: process.cwd(), spec: "task" },
+      arguments: { workspace: process.cwd(), spec: "task", model: "composer-2.5" },
     });
     assert.equal(start.isError, true);
     assert.match(start.content[0].text, /\[session-busy\]/);
@@ -224,10 +225,17 @@ test("async tool schemas reject missing and out-of-range arguments", async () =>
   try {
     const missingWorkspace = await client.callTool({
       name: "start",
-      arguments: { spec: "task" },
+      arguments: { spec: "task", model: "composer-2.5" },
     });
     assert.equal(missingWorkspace.isError, true);
     assert.match(missingWorkspace.content[0].text, /workspace/i);
+
+    const missingModel = await client.callTool({
+      name: "start",
+      arguments: { spec: "task", workspace: process.cwd() },
+    });
+    assert.equal(missingModel.isError, true);
+    assert.match(missingModel.content[0].text, /model/i);
 
     const tooLong = await client.callTool({
       name: "wait",

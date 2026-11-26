@@ -69,6 +69,7 @@ test("purge removes terminal job evidence and its idempotency and session indexe
   const request = {
     spec: "purge me",
     workspace: root,
+    model: "composer-2.5",
     clientRequestId: "purge-idempotency",
     resumeSessionId: "purge-session",
   };

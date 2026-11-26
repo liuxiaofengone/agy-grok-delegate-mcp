@@ -37,7 +37,7 @@ function answer(client) {
   emit(client, { sessionUpdate: 'agent_message_chunk', content: { text: 'done' } });
   return { stopReason: 'end_turn' };
 }
-const base = { workspace: process.cwd(), spec: 'bounded test', heartbeatMs: 0 };
+const base = { workspace: process.cwd(), spec: 'bounded test', model: 'composer-2.5', heartbeatMs: 0 };
 
 test('execution budgets survive schema parsing and reject unsafe values', () => {
   const executionBudget = { maxRuntimeMs: 60000, maxToolCalls: 40, maxRepeatedFailures: 3 };
@@ -128,7 +128,7 @@ test('live plan progress is reported without inventing todos', async () => {
 async function jobFixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'cursor-guardrails-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const job = await createJob({ root, request: { spec: 'test', workspace: root } });
+  const job = await createJob({ root, request: { spec: 'test', workspace: root, model: 'composer-2.5' } });
   return { root, jobId: job.jobId };
 }
 
