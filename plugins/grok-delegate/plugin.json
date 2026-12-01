@@ -1,0 +1,19 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "grok-delegate",
+  "displayName": "Grok Delegate",
+  "version": "3.0.0",
+  "description": "Delegate multi-file coding work from Antigravity to the Grok Build TUI agent over ACP, with structured results, plan mode, and durable jobs.",
+  "author": {
+    "name": "liuxiaofengone",
+    "url": "https://github.com/liuxiaofengone"
+  },
+  "repository": "https://github.com/liuxiaofengone/agy-grok-delegate-mcp",
+  "license": "MIT",
+  "logo": "assets/logo-light.png",
+  "suggestedPrompts": [
+    "Run grok-delegate doctor with deep handshake to verify Grok Build setup and list models",
+    "Delegate this implementation task to Grok Build and review the git diff",
+    "Start a durable Grok Build job for this long refactor and track its progress"
+  ]
+}

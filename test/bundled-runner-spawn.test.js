@@ -44,7 +44,7 @@ test("readVersionFromModuleUrl falls back to plugin.json when package.json is ab
 
   const mcpDir = path.join(dir, "mcp");
   await mkdir(mcpDir, { recursive: true });
-  await writeFile(path.join(dir, "plugin.json"), JSON.stringify({ name: "cursor-delegate", version: "9.8.7" }), "utf8");
+  await writeFile(path.join(dir, "plugin.json"), JSON.stringify({ name: "grok-delegate", version: "9.8.7" }), "utf8");
 
   const fakeMeta = pathToFileURL(path.join(mcpDir, "server.mjs")).href;
   assert.equal(readVersionFromModuleUrl(fakeMeta), "9.8.7");
@@ -54,11 +54,11 @@ test("readVersionFromModuleUrl falls back to plugin.json when package.json is ab
 });
 
 test("bundled mcp/server.mjs runs without node_modules or package.json and spawns mcp/job-runner.mjs", async (t) => {
-  const bundleDir = path.join(ROOT, "plugins", "cursor-delegate", "mcp");
+  const bundleDir = path.join(ROOT, "plugins", "grok-delegate", "mcp");
   const serverBundle = path.join(bundleDir, "server.mjs");
   const runnerBundle = path.join(bundleDir, "job-runner.mjs");
-  assert.ok(existsSync(serverBundle), "plugins/cursor-delegate/mcp/server.mjs must exist");
-  assert.ok(existsSync(runnerBundle), "plugins/cursor-delegate/mcp/job-runner.mjs must exist");
+  assert.ok(existsSync(serverBundle), "plugins/grok-delegate/mcp/server.mjs must exist");
+  assert.ok(existsSync(runnerBundle), "plugins/grok-delegate/mcp/job-runner.mjs must exist");
 
   const isolated = await mkdtemp(path.join(tmpdir(), "cdm-isolated-plugin-"));
   const stateDir = await mkdtemp(path.join(tmpdir(), "cdm-isolated-state-"));
@@ -68,7 +68,7 @@ test("bundled mcp/server.mjs runs without node_modules or package.json and spawn
   });
 
   await mkdir(path.join(isolated, "mcp"), { recursive: true });
-  await writeFile(path.join(isolated, "plugin.json"), JSON.stringify({ name: "cursor-delegate", version: PKG.version }), "utf8");
+  await writeFile(path.join(isolated, "plugin.json"), JSON.stringify({ name: "grok-delegate", version: PKG.version }), "utf8");
   await cp(serverBundle, path.join(isolated, "mcp", "server.mjs"));
   await cp(runnerBundle, path.join(isolated, "mcp", "job-runner.mjs"));
 
@@ -83,7 +83,7 @@ test("bundled mcp/server.mjs runs without node_modules or package.json and spawn
     stderr: "pipe",
     env: {
       ...process.env,
-      CURSOR_DELEGATE_STATE_DIR: stateDir,
+      GROK_DELEGATE_STATE_DIR: stateDir,
       ACP_AGENT_COMMAND: process.execPath,
       ACP_AGENT_ARGS: `"${ACP_FIXTURE}"`,
       ASYNC_ACP_DURATION_MS: "150",

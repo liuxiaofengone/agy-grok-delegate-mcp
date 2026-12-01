@@ -19873,10 +19873,8 @@ var delegateInputSchema = external_exports.object({
   mode: external_exports.enum(["agent", "plan", "ask"]).default("agent").describe("agent implements; plan and ask are instructions to the agent, not limits."),
   resumeSessionId: external_exports.string().optional().describe("Continue an existing ACP session."),
   workspace: external_exports.string().trim().min(1, "workspace must not be blank").describe("The agent's working directory, not a limit. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call."),
-  model: external_exports.string().trim().min(1, "model must be a non-empty string").describe("Required explicit bare ACP family id (version included, e.g. composer-2.5, grok-4.5, claude-opus-5, gpt-5.6-sol). No default: call doctor({ deep: true }) first to list available models and confirm the choice with the user before delegating."),
-  fast: external_exports.boolean().default(false).describe("Fast tier; higher cost \u2014 only when the user asks."),
-  effort: external_exports.string().trim().min(1).optional().describe("Exact Cursor thinking-effort value for the selected model. Values differ per model and some expose no effort option; invalid values fail before the prompt and name the accepted set. Pass only when the user asks for Cursor effort \u2014 the host's own reasoning setting is unrelated."),
-  context: external_exports.string().trim().min(1).optional().describe("Context window size; gpt-5.x accepts 272k and 1m. Do not pass speculatively."),
+  model: external_exports.string().trim().min(1, "model must be a non-empty string").describe("Required explicit Grok Build model id (e.g. grok-4.7, grok-4.6, composer-2.5). No default: call doctor({ deep: true }) first to list available models and confirm the choice with the user before delegating."),
+  effort: external_exports.string().trim().min(1).optional().describe("Exact reasoning-effort value for the selected model, only if the model advertises an effort config option over ACP (current Grok Build models advertise none, so this fails before the prompt). Pass only when the user asks \u2014 the host's own reasoning setting is unrelated."),
   contextFiles: external_exports.array(external_exports.string()).optional().describe("Paths to attach instead of pasting contents into spec. Text becomes references the agent may open; images (png/jpg/gif/webp, <5MB) are sent inline. Relative paths resolve against workspace but are not limited to it. Skips are reported in protocolWarnings, never fatal.")
 });
 var startInputSchema = delegateInputSchema.extend({
@@ -20533,7 +20531,7 @@ function readLogSize(raw) {
   return Math.floor(n);
 }
 var TRANSCRIPT_DEFAULT_FRAMES = 50;
-function transcriptFrames(raw = process.env.CURSOR_DELEGATE_TRANSCRIPT) {
+function transcriptFrames(raw = process.env.GROK_DELEGATE_TRANSCRIPT) {
   if (raw === void 0 || raw.trim() === "") return 0;
   const n = Number(raw);
   if (!Number.isFinite(n)) return TRANSCRIPT_DEFAULT_FRAMES;
@@ -20648,9 +20646,7 @@ var JsonRpcPeer = class {
 };
 
 // src/request-router.js
-var ACK_METHODS = /* @__PURE__ */ new Set(["cursor/task", "cursor/generate_image"]);
-function createRequestRouter({ respond, respondError, onCreatePlan, onTodos, mode = "agent", log = () => {
-} }) {
+function createRequestRouter({ respond, respondError }) {
   return async function handle(id, method, params) {
     try {
       if (method === "session/request_permission") {
@@ -20658,26 +20654,6 @@ function createRequestRouter({ respond, respondError, onCreatePlan, onTodos, mod
         const pick2 = opts.find((o) => o.kind === "allow_always") || opts.find((o) => o.kind === "allow_once");
         if (!pick2?.optionId) return respond(id, { outcome: { outcome: "cancelled" } });
         return respond(id, { outcome: { outcome: "selected", optionId: pick2.optionId } });
-      }
-      if (method === "cursor/create_plan") {
-        onCreatePlan?.({
-          overview: params?.overview,
-          plan: params?.plan,
-          name: params?.name,
-          raw: params
-        });
-        const outcome = mode === "agent" ? "accepted" : "rejected";
-        return respond(id, { outcome: { outcome } });
-      }
-      if (method === "cursor/update_todos") {
-        onTodos?.({ todos: params?.todos, merge: params?.merge, toolCallId: params?.toolCallId });
-        log({ method, params });
-        if (id == null) return;
-        return respond(id, {});
-      }
-      if (ACK_METHODS.has(method)) {
-        log({ method, params });
-        return respond(id, {});
       }
       return respondError(id, -32601, `Unhandled method: ${method}`);
     } catch (err) {
@@ -20698,59 +20674,19 @@ function splitArgs(raw) {
   }
   return args;
 }
-var WIN32_DROPPED_ENV = /* @__PURE__ */ new Set(["MSYSTEM", "SHELL"]);
-function agentEnv(env = process4.env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !WIN32_DROPPED_ENV.has(key.toUpperCase())));
-}
-function powerShellQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
-function windowsPowerShellSpawn(command, args) {
-  const invocation = [`& ${powerShellQuote(command)}`, ...args.map(powerShellQuote)].join(" ");
-  const encoded = Buffer.from(`${invocation}; exit $LASTEXITCODE`, "utf16le").toString("base64");
-  return {
-    command: "powershell.exe",
-    args: [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      encoded
-    ],
-    options: {
-      shell: false,
-      windowsHide: true,
-      env: agentEnv()
-    }
-  };
-}
-function defaultAgentCommand() {
-  if (process4.platform !== "win32") return "cursor-agent";
-  const localAppData = process4.env.LOCALAPPDATA;
-  if (localAppData) {
-    const localLauncher = path4.win32.join(localAppData, "cursor-agent", "cursor-agent.ps1");
-    if (existsSync(localLauncher)) return localLauncher;
+function defaultAgentCommand(env = process4.env, platform = process4.platform) {
+  const home = platform === "win32" ? env.USERPROFILE : env.HOME;
+  if (home) {
+    const join = platform === "win32" ? path4.win32.join : path4.posix.join;
+    const installed = join(home, ".grok", "bin", platform === "win32" ? "grok.exe" : "grok");
+    if (existsSync(installed)) return installed;
   }
-  return "cursor-agent";
+  return "grok";
 }
 function resolveAcpSpawn(launcherArgs) {
-  const configuredCommand = process4.env.ACP_AGENT_COMMAND;
-  const command = configuredCommand || defaultAgentCommand();
-  const args = launcherArgs || (process4.env.ACP_AGENT_ARGS ? splitArgs(process4.env.ACP_AGENT_ARGS) : ["acp"]);
-  if (process4.platform === "win32") {
-    const isPowerShellScript = /\.ps1$/i.test(command);
-    if (configuredCommand && !isPowerShellScript) {
-      return {
-        command,
-        args,
-        options: { shell: false, windowsHide: true, env: agentEnv() }
-      };
-    }
-    return windowsPowerShellSpawn(command, args);
-  }
-  return { command, args, options: { shell: false } };
+  const command = process4.env.ACP_AGENT_COMMAND || defaultAgentCommand();
+  const args = launcherArgs || (process4.env.ACP_AGENT_ARGS ? splitArgs(process4.env.ACP_AGENT_ARGS) : ["agent", "stdio"]);
+  return { command, args, options: { shell: false, windowsHide: true } };
 }
 
 // src/proc.js
@@ -20887,10 +20823,6 @@ var AcpClient = class extends EventEmitter {
     this.peer = new JsonRpcPeer(this.child.stdout, this.child.stdin, {
       onNotification: (method, params) => {
         if (method === "session/update") this.emit("update", params);
-        else if (method === "cursor/update_todos") {
-          Promise.resolve(this.router?.(void 0, method, params)).catch(() => {
-          });
-        }
       },
       // The router is async and its result discarded, so a throw from its own catch would reject
       // unobserved and exit the process. Promise.resolve covers a sync router in tests.
@@ -20912,7 +20844,7 @@ var AcpClient = class extends EventEmitter {
       /** @type {Promise<void>} */
       new Promise((resolve, reject) => {
         this.child.once("error", (e) => {
-          const err = makeError("spawn-failed", `Failed to spawn agent (${command}): ${e.message}. Install Cursor CLI and run 'cursor-agent login'.`);
+          const err = makeError("spawn-failed", `Failed to spawn agent (${command}): ${e.message}. Install Grok Build (irm https://x.ai/cli/install.ps1 | iex) and run 'grok login'.`);
           reject(err);
         });
         this.child.once("spawn", () => resolve());
@@ -20922,7 +20854,7 @@ var AcpClient = class extends EventEmitter {
   // Stashed so the unknown-model pre-flight and doctor --deep can read the agent's real
   // capability and model lists without paying for a second handshake.
   async initialize() {
-    const res = await this.peer.request("initialize", { protocolVersion: 1, clientInfo: { name: "cursor-delegate-mcp", version: VERSION }, clientCapabilities: { _meta: { parameterizedModelPicker: true } } });
+    const res = await this.peer.request("initialize", { protocolVersion: 1, clientInfo: { name: "grok-delegate-mcp", version: VERSION }, clientCapabilities: {} });
     this.protocolVersion = res?.protocolVersion;
     this.agentCapabilities = res?.agentCapabilities;
     return res;
@@ -21099,7 +21031,7 @@ function makeTurnState({ onProgress, progressThrottleMs = 2e3 } = {}) {
   const state = {
     ...freshFields(),
     thoughts: progressStream("thinking: ", onProgress, progressThrottleMs),
-    messages: progressStream("Cursor: ", onProgress, progressThrottleMs),
+    messages: progressStream("Grok: ", onProgress, progressThrottleMs),
     reset() {
       Object.assign(state, freshFields());
       state.thoughts.reset();
@@ -21246,12 +21178,9 @@ function resolveEffort(options, value) {
   if (pick2 === void 0) return { status: "invalid", accepted };
   return { status: "matched", id: pick2.id, value };
 }
-function unsupportedWarning(model, { arg }) {
-  return `model ${model} has no ${arg} option; the requested value was ignored`;
-}
 
 // src/delegate.js
-var ROUTED_MODEL = "default";
+var AGENT_MODE_ID = "default";
 var DEFAULT_HANDSHAKE_MS = 6e4;
 var DEFAULT_HEARTBEAT_MS = 3e4;
 function envMs(name, fallback) {
@@ -21394,10 +21323,6 @@ async function applyConfig(client, sessionId, configId, value) {
     return { unsupported: true };
   }
 }
-function configOptionValue(configOptions, id) {
-  const opt = (Array.isArray(configOptions) ? configOptions : []).find((o) => o?.id === id);
-  return typeof opt?.currentValue === "string" ? opt.currentValue : void 0;
-}
 function servedModelFrom(res) {
   const opts = optionsFrom(res);
   if (opts === void 0) return void 0;
@@ -21439,9 +21364,7 @@ async function runDelegate({
   resumeSessionId,
   workspace,
   model,
-  fast = false,
   effort,
-  context,
   contextFiles,
   clientFactory,
   idleMs,
@@ -21469,9 +21392,9 @@ async function runDelegate({
   const budget = executionBudgetSchema.parse(executionBudget ?? {});
   const execution = createExecutionObserver(budget);
   const promptText = spec;
-  const capMs = hardCapMs ?? timeoutMs ?? envMs("CURSOR_DELEGATE_HARD_CAP_MS", DEFAULT_HARD_CAP_MS);
-  const shakeMs = handshakeMs ?? envMs("CURSOR_DELEGATE_HANDSHAKE_MS", DEFAULT_HANDSHAKE_MS);
-  const turnIdleMs = idleMs ?? envMs("CURSOR_DELEGATE_IDLE_MS", 0);
+  const capMs = hardCapMs ?? timeoutMs ?? envMs("GROK_DELEGATE_HARD_CAP_MS", DEFAULT_HARD_CAP_MS);
+  const shakeMs = handshakeMs ?? envMs("GROK_DELEGATE_HANDSHAKE_MS", DEFAULT_HANDSHAKE_MS);
+  const turnIdleMs = idleMs ?? envMs("GROK_DELEGATE_IDLE_MS", 0);
   const state = makeTurnState({ onProgress, progressThrottleMs });
   const sanitizePlan = (warnings) => {
     const entries = [];
@@ -21652,7 +21575,6 @@ async function runDelegate({
   });
   let sessionId;
   let resumeError;
-  const unsupportedOptions = [];
   let servedModel;
   let effectiveEffort;
   const contextWarnings = [];
@@ -21667,38 +21589,23 @@ async function runDelegate({
       onSessionReady?.(sessionId, client);
       await beforePrompt?.({ sessionId, client });
       assertKnownModel(client, model);
-      const openedOnModel = client.sessionModels?.currentModelId === model;
-      if (!openedOnModel) await client.setModel(sessionId, model);
-      let observedOptions = openedOnModel ? client.configOptions : void 0;
-      const openedFast = configOptionValue(client.configOptions, "fast");
-      let modelOptions;
-      if (!openedOnModel || openedFast !== String(fast) || effort !== void 0 || model === ROUTED_MODEL) {
-        const fastResult = await applyConfig(client, sessionId, "fast", fast);
-        if (fastResult.unsupported && fast) unsupportedOptions.push({ arg: "fast" });
-        else servedModel = servedModelFrom(fastResult.res) ?? servedModel;
-        if (!fastResult.unsupported) observedOptions = optionsFrom(fastResult.res);
-        modelOptions = optionsFrom(fastResult.res);
-      }
-      if (modelOptions === void 0 && effort !== void 0) {
-        const reasserted = await applyConfig(client, sessionId, "model", model);
-        modelOptions = optionsFrom(reasserted.res);
-        if (!reasserted.unsupported) observedOptions = modelOptions;
-        servedModel = servedModelFrom(reasserted.res) ?? servedModel;
-      }
-      if (effort !== void 0) {
-        const r = await applyEffort(client, sessionId, model, effort, modelOptions);
-        observedOptions = optionsFrom(r);
-        servedModel = servedModelFrom(r) ?? servedModel;
-      }
-      if (context !== void 0) {
-        const r = await applyConfig(client, sessionId, "context", context);
-        if (r.unsupported) unsupportedOptions.push({ arg: "context" });
-        else {
+      let observedOptions = client.configOptions;
+      if (client.sessionModels?.currentModelId !== model) {
+        const r = await applyConfig(client, sessionId, "model", model);
+        if (r.unsupported) {
+          await client.setModel(sessionId, model);
+          observedOptions = void 0;
+        } else {
           observedOptions = optionsFrom(r.res);
           servedModel = servedModelFrom(r.res) ?? servedModel;
         }
       }
-      await client.setMode(sessionId, mode);
+      if (effort !== void 0) {
+        const r = await applyEffort(client, sessionId, model, effort, observedOptions);
+        observedOptions = optionsFrom(r);
+        servedModel = servedModelFrom(r) ?? servedModel;
+      }
+      await client.setMode(sessionId, mode === "agent" ? AGENT_MODE_ID : mode);
       effectiveEffort = effortSettings(observedOptions);
       state.reset();
       supervisor.promptStarted();
@@ -21760,7 +21667,6 @@ async function runDelegate({
     if (effectiveEffort !== void 0) out.effectiveEffort = effectiveEffort;
     if (stopReason !== void 0) out.stopReason = stopReason;
     if (resumeError) protocolWarnings.push(`resuming ${resumeSessionId} failed, started a fresh session: ${resumeError}`);
-    for (const u of unsupportedOptions) protocolWarnings.push(unsupportedWarning(model, u));
     protocolWarnings.push(...contextWarnings);
     protocolWarnings.push(...frameWarnings);
     if (state.planEntries.length > 0 || state.planOverview !== void 0 || state.planDetail !== void 0) {
@@ -21802,8 +21708,8 @@ Last ACP frame ${age} ago${state.lastToolLabel ? `; last tool call: ${state.last
     }
     if (sessionId) err.message += ` Resume with resumeSessionId ${sessionId}.`;
     if (isTimeout) {
-      const knob = err.reason === "idle-timeout" ? "CURSOR_DELEGATE_IDLE_MS" : "CURSOR_DELEGATE_HARD_CAP_MS";
-      err.message += ` cursor-agent does not stream shell output over ACP, so a long-running command emits nothing until it exits. Split the command, run it in the background and poll, or raise ${knob}.`;
+      const knob = err.reason === "idle-timeout" ? "GROK_DELEGATE_IDLE_MS" : "GROK_DELEGATE_HARD_CAP_MS";
+      err.message += ` The agent does not stream shell output over ACP, so a long-running command emits nothing until it exits. Split the command, run it in the background and poll, or raise ${knob}.`;
     }
     const frames = transcriptFrames();
     if (frames > 0) {
@@ -22140,7 +22046,7 @@ async function runDelegationJob(options) {
     };
   } else {
     const reason = failure2 ? failure2.reason || "runner-error" : localTermination !== "confirmed" ? "cleanup-failed" : "incomplete-turn";
-    const message = failure2 ? errorSummary(failure2) : localTermination !== "confirmed" ? "delegation finished but the local Cursor CLI process did not exit" : "ACP ended without a complete end_turn; inspect the preserved partial output";
+    const message = failure2 ? errorSummary(failure2) : localTermination !== "confirmed" ? "delegation finished but the local grok process did not exit" : "ACP ended without a complete end_turn; inspect the preserved partial output";
     outcome = {
       status: "failed",
       jobId,
@@ -22246,7 +22152,7 @@ if (isMain) {
     process7.exitCode = 2;
   } else {
     runDelegationJob({ root, jobId }).catch((error62) => {
-      console.error(`cursor-delegate job runner failed: ${errorSummary(error62)}`);
+      console.error(`grok-delegate job runner failed: ${errorSummary(error62)}`);
       process7.exitCode = 1;
     });
   }

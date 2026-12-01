@@ -44,7 +44,7 @@ const SERVER_ICONS = [
 
 const nodeMajor = Number(process.versions.node.split(".")[0]);
 if (nodeMajor < 20) {
-  console.error(`cursor-delegate-mcp requires Node 20+ (found ${process.versions.node})`);
+  console.error(`grok-delegate-mcp requires Node 20+ (found ${process.versions.node})`);
   process.exit(1);
 }
 
@@ -93,7 +93,7 @@ function rememberSession(set, id) {
 // Loaded at connect, before any tool schema is, so this carries only pre-call facts: what a
 // caller needs to decide whether to delegate at all. Call-time facts belong on the parameter
 // descriptions, read while the call is being written.
-export const SERVER_INSTRUCTIONS = `Delegate coding work to Cursor through the synchronous delegate tool by default. It can run for up to six hours. Always pass an explicit model (there is no default): run doctor({ deep: true }) to list available models and let the user select/confirm one before delegating unless already specified. Use detached start only when the job must survive host/chat exit, run in parallel, or return a jobId immediately; detached jobs continue after host exit and have a six-hour runtime budget by default. Every permission the agent requests is auto-approved, in every mode: agent/plan/ask reach any file the user account can, and mode instructs the agent rather than limiting it. Scope workspace tightly and review the git diff after every run — filesReportedByEditTools carries only what the agent's edit tools reported; the diff is authoritative.`;
+export const SERVER_INSTRUCTIONS = `Delegate coding work to Grok Build through the synchronous delegate tool by default. It can run for up to six hours. Always pass an explicit model (there is no default): run doctor({ deep: true }) to list available models and let the user select/confirm one before delegating unless already specified. Use detached start only when the job must survive host/chat exit, run in parallel, or return a jobId immediately; detached jobs continue after host exit and have a six-hour runtime budget by default. Every permission the agent requests is auto-approved, in every mode: agent/plan/ask reach any file the user account can, and mode instructs the agent rather than limiting it. Scope workspace tightly and review the git diff after every run — filesReportedByEditTools carries only what the agent's edit tools reported; the diff is authoritative.`;
 
 const planEntrySchema = z.object({
   content: z.string(),
@@ -195,7 +195,7 @@ export { delegateInputSchema };
 
 export const cancelInputSchema = z.object({
   jobId: z.string().optional().describe("Persistent job id returned by start."),
-  sessionId: z.string().optional().describe("Cursor ACP session id for the legacy in-process cancel mode."),
+  sessionId: z.string().optional().describe("Grok Build ACP session id for the legacy in-process cancel mode."),
   force: z.boolean().default(false).describe("Escalate a persistent job to forced local process termination after a short grace period."),
 }).refine((value) => Boolean(value.jobId || value.sessionId), {
   message: "jobId or sessionId is required",
@@ -244,7 +244,7 @@ function jobToolError(error, operation) {
  * @returns {Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>}
  */
 export async function runDelegateTool({ args, extra, runDelegate, inFlight, pending = new Set(), seenSessions = new Set() }) {
-  const { spec, mode, resumeSessionId, workspace, model, fast, effort, context, contextFiles, executionBudget } = args;
+  const { spec, mode, resumeSessionId, workspace, model, effort, contextFiles, executionBudget } = args;
 
   const progressToken = extra?._meta?.progressToken;
   /** @type {(message: string) => void} */
@@ -272,9 +272,7 @@ export async function runDelegateTool({ args, extra, runDelegate, inFlight, pend
       resumeSessionId,
       workspace,
       model,
-      fast,
       effort,
-      context,
       contextFiles,
       executionBudget,
       onProgress,
@@ -359,7 +357,7 @@ export function buildServer({
   const runDelegate = runDelegateInjected || runDelegateDefault;
   const runDoctor = runDoctorInjected || runDoctorDefault;
   const server = new McpServer(
-    { name: "cursor-delegate-mcp", version: VERSION, icons: SERVER_ICONS },
+    { name: "grok-delegate-mcp", version: VERSION, icons: SERVER_ICONS },
     { instructions: SERVER_INSTRUCTIONS }
   );
 
@@ -367,10 +365,10 @@ export function buildServer({
     "delegate",
     {
       description:
-        `Default synchronous path: delegate a coding task to cursor-agent over ACP, with a six-hour default hard cap. Never shell out to cursor-agent — use this tool only. Auto-approves every permission the agent requests, in any mode and anywhere on disk. Clarifying questions arrive as prose in result — resume with resumeSessionId to answer. Always pass an explicit model (no default): call doctor({ deep: true }) to list available models and confirm the choice with the user before delegating. Keep fast and effort at their defaults unless the user explicitly asks. Use start only for work that must continue after host/chat exit, needs parallel detached execution, or needs an immediate jobId. See the delegate skill.`,
+        `Default synchronous path: delegate a coding task to the Grok Build agent (grok agent stdio) over ACP, with a six-hour default hard cap. Never shell out to grok — use this tool only. Auto-approves every permission the agent requests, in any mode and anywhere on disk. Clarifying questions arrive as prose in result — resume with resumeSessionId to answer. Always pass an explicit model (no default): call doctor({ deep: true }) to list available models and confirm the choice with the user before delegating. Leave effort unset unless the user explicitly asks. Use start only for work that must continue after host/chat exit, needs parallel detached execution, or needs an immediate jobId. See the delegate skill.`,
       inputSchema: delegateInputSchema,
       annotations: {
-        title: "Delegate coding task to Cursor",
+        title: "Delegate coding task to Grok Build",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -384,10 +382,10 @@ export function buildServer({
     "start",
     {
       description:
-        "Advanced detached mode: start a durable Cursor job and return a jobId in under five seconds. Always pass an explicit model (no default; list available models via doctor({ deep: true }) and confirm first). It continuesAfterHostExit=true and runs locally for at most six hours by default (maxRuntimeMs=21600000). Prefer synchronous delegate for ordinary work; use start when work must survive host or chat exit, run in parallel, or return a jobId immediately. Use clientRequestId for an idempotent retry.",
+        "Advanced detached mode: start a durable Grok Build job and return a jobId in under five seconds. Always pass an explicit model (no default; list available models via doctor({ deep: true }) and confirm first). It continuesAfterHostExit=true and runs locally for at most six hours by default (maxRuntimeMs=21600000). Prefer synchronous delegate for ordinary work; use start when work must survive host or chat exit, run in parallel, or return a jobId immediately. Use clientRequestId for an idempotent retry.",
       inputSchema: startInputSchema,
       annotations: {
-        title: "Start durable Cursor delegation",
+        title: "Start durable Grok Build delegation",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -419,7 +417,7 @@ export function buildServer({
         "Read a durable delegation job snapshot. health=stale means evidence is too old; it is not a completion or failure. The request never sends a prompt or changes the job.",
       inputSchema: statusInputSchema,
       annotations: {
-        title: "Read Cursor delegation status",
+        title: "Read Grok Build delegation status",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -444,7 +442,7 @@ export function buildServer({
         "Wait up to 30 seconds for a delegation revision, terminal state, or timeout. timedOut=true is a normal result; call wait again with afterRevision. This tool never sends a prompt, retries, cancels, or changes the job.",
       inputSchema: waitInputSchema,
       annotations: {
-        title: "Wait for Cursor delegation progress",
+        title: "Wait for Grok Build delegation progress",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -501,10 +499,10 @@ export function buildServer({
     "jobs",
     {
       description:
-        "List recent durable Cursor jobs without task briefs, environment, or transcripts. Archived jobs are hidden unless includeArchived=true.",
+        "List recent durable Grok Build jobs without task briefs, environment, or transcripts. Archived jobs are hidden unless includeArchived=true.",
       inputSchema: jobsInputSchema,
       annotations: {
-        title: "List Cursor delegation jobs",
+        title: "List Grok Build delegation jobs",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -527,7 +525,7 @@ export function buildServer({
         "Archive a terminal durable job while keeping its result and execution evidence on disk. Active jobs cannot be archived; archived jobs are hidden from jobs unless includeArchived=true.",
       inputSchema: archiveInputSchema,
       annotations: {
-        title: "Archive Cursor delegation evidence",
+        title: "Archive Grok Build delegation evidence",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -550,7 +548,7 @@ export function buildServer({
         "Permanently delete one terminal durable job and its local evidence. Requires confirm=true, refuses a live runner, and removes matching idempotency/session indexes. This cannot be undone.",
       inputSchema: purgeInputSchema,
       annotations: {
-        title: "Permanently delete Cursor job evidence",
+        title: "Permanently delete Grok Build job evidence",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -573,7 +571,7 @@ export function buildServer({
         "Cancel by persistent jobId or legacy sessionId. A job request is durable and the runner reports local versus remote termination separately. session/cancel is advisory; force escalates to local process termination. Legacy session statuses remain cancelled, killed, not-running, and not-found.",
       inputSchema: cancelInputSchema,
       annotations: {
-        title: "Cancel Cursor delegation",
+        title: "Cancel Grok Build delegation",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: true,
@@ -657,7 +655,7 @@ export function buildServer({
     "doctor",
     {
       description:
-        "Setup diagnostics and model discovery: plugin version, MCP client capabilities, cursor-agent launcher resolution. Run with deep: true to list available models before delegating, or when delegation fails / agent.found is false.",
+        "Setup diagnostics and model discovery: plugin version, MCP client capabilities, grok launcher resolution. Run with deep: true to list available models before delegating, or when delegation fails / agent.found is false.",
       inputSchema: {
         deep: z
           .boolean()
@@ -665,7 +663,7 @@ export function buildServer({
           .describe("Run an ACP handshake (start → initialize → newSession) to verify the agent is usable; adds models, modes and the current model's options."),
       },
       annotations: {
-        title: "Diagnose Cursor delegation setup",
+        title: "Diagnose Grok Build delegation setup",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,

@@ -51,7 +51,7 @@ test("start applies the non-model delegate defaults and requires explicit model"
     assert.equal(result.structuredContent, undefined);
     assert.equal(captured.mode, "agent");
     assert.equal(captured.model, "composer-2.5");
-    assert.equal(captured.fast, false);
+    assert.equal("fast" in captured, false);
     assert.equal(payload(result).jobId, jobId);
     assert.equal(payload(result).status, "queued");
   } finally {

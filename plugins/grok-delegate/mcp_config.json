@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "cursor-delegate": {
+    "grok-delegate": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/mcp/server.mjs"

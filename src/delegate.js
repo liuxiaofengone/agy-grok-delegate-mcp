@@ -12,13 +12,12 @@ import { normalizeAgentReportedFiles } from "./agent-reported-files.js";
 import { makeTurnState } from "./turn-state.js";
 import { makeError } from "./errors.js";
 import { PLAN_PRIORITIES, PLAN_STATUSES, TODO_STATUSES } from "./acp-enums.js";
-import { effortSettings, optionsFrom, resolveEffort, unsupportedWarning } from "./model-options.js";
+import { effortSettings, optionsFrom, resolveEffort } from "./model-options.js";
 import { transcriptFrames } from "./jsonrpc.js";
 import { createExecutionObserver, executionBudgetSchema, redactCommand } from './execution-observer.js';
 
-// The one advertised id the agent resolves to a different model ("Auto"), so it is the one id
-// whose served model has to be read back off a config reply for effectiveModel.
-const ROUTED_MODEL = "default";
+// Grok Build's id for the implementing mode; the bridge's public name for it is "agent".
+const AGENT_MODE_ID = "default";
 export const DEFAULT_HANDSHAKE_MS = 60000;
 export const DEFAULT_HEARTBEAT_MS = 30000;
 
@@ -86,7 +85,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 // A resource_link hands the agent a path, not the file's bytes, so a large brief costs prompt
 // space only for what the agent opens. Images have no such form — they go inline. Both are
 // measured working, including links outside the workspace. Two rules from that probe:
-//   - gate images on the advertised capability: cursor-agent accepts unsupported blocks without
+//   - gate images on the advertised capability: the agent accepts unsupported blocks without
 //     error (embeddedContext:false raises nothing), so an ungated image vanishes silently;
 //   - report anything skipped — a dropped attachment is otherwise invisible.
 async function buildContextBlocks(contextFiles, workspace, client, warnings) {
@@ -215,13 +214,6 @@ async function applyConfig(client, sessionId, configId, value) {
 
 // The resolved model appears only in a set_config_option reply's configOptions (set_model
 // returns nothing). Absent for models that reject every option sent — the field then stays off.
-// session/new and session/load both report the values the session opens with, which is what makes
-// a config round-trip skippable: the bridge can see it would set what is already set.
-function configOptionValue(configOptions, id) {
-  const opt = (Array.isArray(configOptions) ? configOptions : []).find((o) => o?.id === id);
-  return typeof opt?.currentValue === "string" ? opt.currentValue : undefined;
-}
-
 function servedModelFrom(res) {
   const opts = optionsFrom(res);
   if (opts === undefined) return undefined;
@@ -272,7 +264,7 @@ async function applyEffort(client, sessionId, model, value, modelOptions) {
 /**
  * @param {{
  *   spec?: string, mode?: string, resumeSessionId?: string, workspace?: string,
- *   model?: string, fast?: boolean, effort?: string, context?: string,
+ *   model?: string, effort?: string,
  *   contextFiles?: string[], clientFactory?: (opts: any) => any,
  *   idleMs?: number, handshakeMs?: number, hardCapMs?: number, timeoutMs?: number,
  *   onClientReady?: (client: any) => void,
@@ -287,7 +279,7 @@ async function applyEffort(client, sessionId, model, value, modelOptions) {
  */
 export async function runDelegate({
   spec, mode = "agent", resumeSessionId, workspace,
-  model, fast = false, effort, context, contextFiles, clientFactory,
+  model, effort, contextFiles, clientFactory,
   idleMs, handshakeMs, hardCapMs, timeoutMs,
   onClientReady, onSessionReady, onProgress, progressThrottleMs = 2000,
   heartbeatMs = DEFAULT_HEARTBEAT_MS,
@@ -308,9 +300,9 @@ export async function runDelegate({
   const budget = executionBudgetSchema.parse(executionBudget ?? {});
   const execution = createExecutionObserver(budget);
   const promptText = spec;
-  const capMs = hardCapMs ?? timeoutMs ?? envMs("CURSOR_DELEGATE_HARD_CAP_MS", DEFAULT_HARD_CAP_MS);
-  const shakeMs = handshakeMs ?? envMs("CURSOR_DELEGATE_HANDSHAKE_MS", DEFAULT_HANDSHAKE_MS);
-  const turnIdleMs = idleMs ?? envMs("CURSOR_DELEGATE_IDLE_MS", 0);
+  const capMs = hardCapMs ?? timeoutMs ?? envMs("GROK_DELEGATE_HARD_CAP_MS", DEFAULT_HARD_CAP_MS);
+  const shakeMs = handshakeMs ?? envMs("GROK_DELEGATE_HANDSHAKE_MS", DEFAULT_HANDSHAKE_MS);
+  const turnIdleMs = idleMs ?? envMs("GROK_DELEGATE_IDLE_MS", 0);
   const state = makeTurnState({ onProgress, progressThrottleMs });
 
   // ACP requires string plan content and bounds priority/status. A frame that violates that must
@@ -503,7 +495,6 @@ export async function runDelegate({
 
   let sessionId;
   let resumeError;
-  const unsupportedOptions = [];
   let servedModel;
   let effectiveEffort;
   const contextWarnings = [];
@@ -518,56 +509,29 @@ export async function runDelegate({
       onSessionReady?.(sessionId, client);
       await beforePrompt?.({ sessionId, client });
       assertKnownModel(client, model);
-      // session/new and session/load both report the model the session opened on, and an id that
-      // already matches is served without an explicit set — measured, so this round-trip has
-      // nothing to change. Cursor carries the selection across sessions, so the common shape
-      // (same model twice running) hits this.
-      const openedOnModel = client.sessionModels?.currentModelId === model;
-      if (!openedOnModel) await client.setModel(sessionId, model);
-      // The selected model's options as the agent last reported them, read for effectiveEffort.
-      // After a switch the opening snapshot describes the model we left, so it is dropped. A set
-      // that succeeds replaces the snapshot with its reply, which may carry none, and then nothing
-      // is known; a refused set changed nothing, so the snapshot stands.
-      let observedOptions = openedOnModel ? client.configOptions : undefined;
-      // fast is an instruction, not a probe. Cursor persists the tier, and persists it per model —
-      // both measured: one fast:true turn leaves the next fresh session reporting fast=true, and a
-      // set_model to another model reports that model's own tier. So the opening snapshot only
-      // describes the tier in force when the session also opened on this model; after a switch it
-      // describes the model we left. Skip only when both hold, which is the steady-state path this
-      // is for, and send whenever the reply itself is read: effort needs its option list, and a
-      // routable id needs the served model. An absent value reads as a mismatch and sends. effort
-      // and context go only when the caller named one; the last reply seen wins.
-      const openedFast = configOptionValue(client.configOptions, "fast");
-      let modelOptions;
-      if (!openedOnModel || openedFast !== String(fast) || effort !== undefined || model === ROUTED_MODEL) {
-        const fastResult = await applyConfig(client, sessionId, "fast", fast);
-        if (fastResult.unsupported && fast) unsupportedOptions.push({ arg: "fast" });
-        else servedModel = servedModelFrom(fastResult.res) ?? servedModel;
-        if (!fastResult.unsupported) observedOptions = optionsFrom(fastResult.res);
-        modelOptions = optionsFrom(fastResult.res);
-      }
-      // A model that refuses fast leaves no list. Re-asserting the model just set is inert, and
-      // its reply carries the full list — measured on claude-haiku-4-5, which refuses fast.
-      if (modelOptions === undefined && effort !== undefined) {
-        const reasserted = await applyConfig(client, sessionId, "model", model);
-        modelOptions = optionsFrom(reasserted.res);
-        if (!reasserted.unsupported) observedOptions = modelOptions;
-        servedModel = servedModelFrom(reasserted.res) ?? servedModel;
-      }
-      if (effort !== undefined) {
-        const r = await applyEffort(client, sessionId, model, effort, modelOptions);
-        observedOptions = optionsFrom(r);
-        servedModel = servedModelFrom(r) ?? servedModel;
-      }
-      if (context !== undefined) {
-        const r = await applyConfig(client, sessionId, "context", context);
-        if (r.unsupported) unsupportedOptions.push({ arg: "context" });
-        else {
+      // Grok Build reports the session's model and its configOptions on session/new and
+      // session/load. When the session already opened on the requested model there is nothing to
+      // set. Otherwise the switch goes through set_config_option("model"), whose reply carries the
+      // new model's configOptions and the served model id — set_model returns neither.
+      let observedOptions = client.configOptions;
+      if (client.sessionModels?.currentModelId !== model) {
+        const r = await applyConfig(client, sessionId, "model", model);
+        if (r.unsupported) {
+          await client.setModel(sessionId, model);
+          observedOptions = undefined;
+        } else {
           observedOptions = optionsFrom(r.res);
           servedModel = servedModelFrom(r.res) ?? servedModel;
         }
       }
-      await client.setMode(sessionId, mode);
+      if (effort !== undefined) {
+        const r = await applyEffort(client, sessionId, model, effort, observedOptions);
+        observedOptions = optionsFrom(r);
+        servedModel = servedModelFrom(r) ?? servedModel;
+      }
+      // Grok Build names its implementing mode "default"; the bridge keeps "agent" as its public
+      // name so callers and stored jobs are unaffected.
+      await client.setMode(sessionId, mode === "agent" ? AGENT_MODE_ID : mode);
       // What the agent reported in force as the prompt goes out — never the requested value
       // standing in for a reply that did not confirm it.
       effectiveEffort = effortSettings(observedOptions);
@@ -644,14 +608,13 @@ export async function runDelegate({
     // Only when the agent served a different model than asked — e.g. "default" routing to a
     // concrete id, or a cross-model resume. Silence means the request was honored.
     if (servedModel !== undefined && servedModel !== model) out.effectiveModel = servedModel;
-    // Unlike effectiveModel, present whenever known: an omitted effort runs at whatever Cursor
+    // Unlike effectiveModel, present whenever known: an omitted effort runs at whatever the agent
     // saved for the model, and this is the only place the caller can see what that was.
     if (effectiveEffort !== undefined) out.effectiveEffort = effectiveEffort;
     if (stopReason !== undefined) out.stopReason = stopReason;
     // sessionTitle stays out of the result: it is a live label (progress) and a forensic one
     // (timeout errors), not a fact about the finished turn.
     if (resumeError) protocolWarnings.push(`resuming ${resumeSessionId} failed, started a fresh session: ${resumeError}`);
-    for (const u of unsupportedOptions) protocolWarnings.push(unsupportedWarning(model, u));
     protocolWarnings.push(...contextWarnings);
     protocolWarnings.push(...frameWarnings);
     if (state.planEntries.length > 0 || state.planOverview !== undefined || state.planDetail !== undefined) {
@@ -715,9 +678,9 @@ export async function runDelegate({
     if (sessionId) err.message += ` Resume with resumeSessionId ${sessionId}.`;
     if (isTimeout) {
       // Name the knob that actually fired: raising the hard cap does nothing for an
-      // idle-timeout, whose ceiling is CURSOR_DELEGATE_IDLE_MS.
-      const knob = err.reason === "idle-timeout" ? "CURSOR_DELEGATE_IDLE_MS" : "CURSOR_DELEGATE_HARD_CAP_MS";
-      err.message += " cursor-agent does not stream shell output over ACP, so a long-running command emits"
+      // idle-timeout, whose ceiling is GROK_DELEGATE_IDLE_MS.
+      const knob = err.reason === "idle-timeout" ? "GROK_DELEGATE_IDLE_MS" : "GROK_DELEGATE_HARD_CAP_MS";
+      err.message += " The agent does not stream shell output over ACP, so a long-running command emits"
         + ` nothing until it exits. Split the command, run it in the background and poll, or raise ${knob}.`;
     }
     // Opt-in: the frames land in the caller's context and nothing there is actionable — the

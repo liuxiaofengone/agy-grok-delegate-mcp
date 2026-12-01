@@ -17,7 +17,7 @@ const request = {
 };
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-locks-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-locks-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

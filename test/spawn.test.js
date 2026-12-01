@@ -1,6 +1,9 @@
-import { test } from "node:test";
+﻿import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitArgs, resolveAcpSpawn } from "../src/spawn.js";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { splitArgs, resolveAcpSpawn, defaultAgentCommand } from "../src/spawn.js";
 
 test("splitArgs splits plain whitespace-separated tokens", () => {
   assert.deepEqual(splitArgs("acp --verbose"), ["acp", "--verbose"]);
@@ -24,91 +27,60 @@ test("splitArgs handles empty and undefined input", () => {
   assert.deepEqual(splitArgs(undefined), []);
 });
 
-test("resolveAcpSpawn defaults to cursor-agent acp when env vars are unset", () => {
-  const prevCmd = process.env.ACP_AGENT_COMMAND;
-  const prevArgs = process.env.ACP_AGENT_ARGS;
-  delete process.env.ACP_AGENT_COMMAND;
-  delete process.env.ACP_AGENT_ARGS;
-  try {
-    const spec = resolveAcpSpawn();
-    if (process.platform === "win32") {
-      assert.equal(spec.command, "powershell.exe");
-      assert.equal(spec.options.shell, false);
-      assert.equal(spec.options.windowsHide, true);
-      const encoded = spec.args.at(-1);
-      const script = Buffer.from(encoded, "base64").toString("utf16le");
-      assert.match(script, /cursor-agent(?:\.ps1)?/);
-      assert.match(script, /'acp'/);
-    } else {
-      assert.equal(spec.command, "cursor-agent");
-      assert.deepEqual(spec.args, ["acp"]);
-      assert.equal(spec.options.shell, false);
-    }
-  } finally {
-    if (prevCmd !== undefined) process.env.ACP_AGENT_COMMAND = prevCmd;
-    if (prevArgs !== undefined) process.env.ACP_AGENT_ARGS = prevArgs;
+
+function withEnv(vars, fn) {
+  const prev = {};
+  for (const k of Object.keys(vars)) { prev[k] = process.env[k]; if (vars[k] === undefined) delete process.env[k]; else process.env[k] = vars[k]; }
+  try { return fn(); } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+}
+
+test("resolveAcpSpawn defaults to grok agent stdio spawned directly", () => {
+  withEnv({ ACP_AGENT_COMMAND: undefined, ACP_AGENT_ARGS: undefined }, () => {
+    const spec = resolveAcpSpawn();
+    assert.equal(spec.command, defaultAgentCommand());
+    assert.match(path.basename(spec.command), /^grok(\.exe)?$/);
+    assert.deepEqual(spec.args, ["agent", "stdio"]);
+    assert.deepEqual(spec.options, { shell: false, windowsHide: true });
+  });
 });
 
-test("an explicit Windows executable is spawned directly without a shell", {
-  skip: process.platform !== "win32" ? "Windows launcher selection" : false,
-}, () => {
-  const prevCmd = process.env.ACP_AGENT_COMMAND;
-  process.env.ACP_AGENT_COMMAND = process.execPath;
-  try {
+test("an explicit ACP_AGENT_COMMAND is spawned directly without a shell", () => {
+  withEnv({ ACP_AGENT_COMMAND: process.execPath, ACP_AGENT_ARGS: undefined }, () => {
     const spec = resolveAcpSpawn();
     assert.equal(spec.command, process.execPath);
-    assert.deepEqual(spec.args, ["acp"]);
+    assert.deepEqual(spec.args, ["agent", "stdio"]);
     assert.equal(spec.options.shell, false);
-    assert.equal(spec.options.windowsHide, true);
-  } finally {
-    if (prevCmd !== undefined) process.env.ACP_AGENT_COMMAND = prevCmd;
-    else delete process.env.ACP_AGENT_COMMAND;
-  }
+  });
 });
 
-test("a Windows version probe keeps the PowerShell wrapper but replaces acp", {
-  skip: process.platform !== "win32" ? "Windows launcher selection" : false,
-}, () => {
-  const spec = resolveAcpSpawn(["--version"]);
-  assert.equal(spec.command, "powershell.exe");
-  assert.equal(spec.options.shell, false);
-  const script = Buffer.from(spec.args.at(-1), "base64").toString("utf16le");
-  assert.match(script, /'--version'/);
-  assert.doesNotMatch(script, /'acp'/);
+test("launcher args replace the default agent stdio args", () => {
+  withEnv({ ACP_AGENT_COMMAND: process.execPath }, () => {
+    assert.deepEqual(resolveAcpSpawn(["--version"]).args, ["--version"]);
+  });
 });
 
 test("resolveAcpSpawn honors ACP_AGENT_ARGS with quoted segments", () => {
-  const prevCmd = process.env.ACP_AGENT_COMMAND;
-  const prevArgs = process.env.ACP_AGENT_ARGS;
-  if (process.platform === "win32") process.env.ACP_AGENT_COMMAND = process.execPath;
-  process.env.ACP_AGENT_ARGS = 'acp --workdir "dir with spaces"';
-  try {
-    const spec = resolveAcpSpawn();
-    assert.deepEqual(spec.args, ["acp", "--workdir", "dir with spaces"]);
-  } finally {
-    if (prevCmd !== undefined) process.env.ACP_AGENT_COMMAND = prevCmd;
-    else delete process.env.ACP_AGENT_COMMAND;
-    if (prevArgs !== undefined) process.env.ACP_AGENT_ARGS = prevArgs;
-    else delete process.env.ACP_AGENT_ARGS;
-  }
+  withEnv({ ACP_AGENT_COMMAND: process.execPath, ACP_AGENT_ARGS: 'agent stdio --workdir "dir with spaces"' }, () => {
+    assert.deepEqual(resolveAcpSpawn().args, ["agent", "stdio", "--workdir", "dir with spaces"]);
+  });
 });
 
-// Real spawn with the resolved options: the child reports the environment it actually got.
-test("resolveAcpSpawn drops MSYSTEM and SHELL from the agent's environment on win32", { skip: process.platform !== "win32" }, async () => {
-  const { spawnSync } = await import("node:child_process");
-  const prev = { MSYSTEM: process.env.MSYSTEM, SHELL: process.env.SHELL };
-  process.env.MSYSTEM = "MINGW64";
-  process.env.SHELL = "C:/Program Files/Git/usr/bin/bash.exe";
+test("defaultAgentCommand prefers ~/.grok/bin when the binary exists", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "grok-home-"));
   try {
-    const { options } = resolveAcpSpawn();
-    const script = "console.log(JSON.stringify([process.env.MSYSTEM ?? null, process.env.SHELL ?? null, process.env.PATH ? 'path' : null]))";
-    const out = spawnSync(process.execPath, ["-e", script], { ...options, shell: false, encoding: "utf8" });
-    assert.deepEqual(JSON.parse(out.stdout), [null, null, "path"]);
-  } finally {
-    for (const [key, value] of Object.entries(prev)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+    assert.equal(defaultAgentCommand({ USERPROFILE: home }, "win32"), "grok");
+    assert.equal(defaultAgentCommand({ HOME: home }, "linux"), "grok");
+    mkdirSync(path.join(home, ".grok", "bin"), { recursive: true });
+    writeFileSync(path.join(home, ".grok", "bin", "grok.exe"), "");
+    writeFileSync(path.join(home, ".grok", "bin", "grok"), "");
+    assert.equal(defaultAgentCommand({ USERPROFILE: home }, "win32"), path.win32.join(home, ".grok", "bin", "grok.exe"));
+    if (process.platform !== "win32") {
+      assert.equal(defaultAgentCommand({ HOME: home }, "linux"), path.posix.join(home, ".grok", "bin", "grok"));
     }
+    assert.equal(defaultAgentCommand({}, "win32"), "grok");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

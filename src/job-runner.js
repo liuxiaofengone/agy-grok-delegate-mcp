@@ -342,7 +342,7 @@ export async function runDelegationJob(options) {
       : localTermination !== 'confirmed' ? 'cleanup-failed' : 'incomplete-turn';
     const message = failure
       ? errorSummary(failure)
-      : localTermination !== 'confirmed' ? 'delegation finished but the local Cursor CLI process did not exit'
+      : localTermination !== 'confirmed' ? 'delegation finished but the local grok process did not exit'
         : 'ACP ended without a complete end_turn; inspect the preserved partial output';
     outcome = {
       status: "failed",
@@ -453,7 +453,7 @@ if (isMain) {
     process.exitCode = 2;
   } else {
     runDelegationJob({ root, jobId }).catch((error) => {
-      console.error(`cursor-delegate job runner failed: ${errorSummary(error)}`);
+      console.error(`grok-delegate job runner failed: ${errorSummary(error)}`);
       process.exitCode = 1;
     });
   }

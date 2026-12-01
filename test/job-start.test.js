@@ -22,7 +22,7 @@ const baseArgs = {
 };
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-start-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-start-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

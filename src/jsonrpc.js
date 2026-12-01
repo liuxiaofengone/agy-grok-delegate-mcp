@@ -10,17 +10,17 @@ function readLogSize(raw) {
   return Math.floor(n);
 }
 
-// Depth an unparseable CURSOR_DELEGATE_TRANSCRIPT reads as. Deliberately not DEFAULT_LOG_SIZE:
+// Depth an unparseable GROK_DELEGATE_TRANSCRIPT reads as. Deliberately not DEFAULT_LOG_SIZE:
 // that one bounds what the log retains in memory, this one is how much lands in the caller's
 // context. 1.10.0 removed a 40-frame always-on dump from failure text; opt-in is what buys this
 // budget, so keep it in that neighbourhood.
 const TRANSCRIPT_DEFAULT_FRAMES = 50;
 
-// Frames of transcript CURSOR_DELEGATE_TRANSCRIPT asks for. Unset or blank means none and a
+// Frames of transcript GROK_DELEGATE_TRANSCRIPT asks for. Unset or blank means none and a
 // number is the count (0 = none); anything unparseable reads as on at the default depth —
 // "true" and "yes" are natural things to set, and silently disabling the transcript on them is
 // the opposite of what the setter wanted.
-export function transcriptFrames(raw = process.env.CURSOR_DELEGATE_TRANSCRIPT) {
+export function transcriptFrames(raw = process.env.GROK_DELEGATE_TRANSCRIPT) {
   if (raw === undefined || raw.trim() === "") return 0;
   const n = Number(raw);
   if (!Number.isFinite(n)) return TRANSCRIPT_DEFAULT_FRAMES;
@@ -101,7 +101,7 @@ export class JsonRpcPeer {
       const p = this.pending.get(key);
       if (p) {
         this.pending.delete(key);
-        // cursor-agent puts the actual reason in error.data.message; error.message alone
+        // The agent puts the actual reason in error.data.message; error.message alone
         // is a bare "Invalid params".
         if (msg.error) {
           /** @type {import("./errors.js").DelegateError} */

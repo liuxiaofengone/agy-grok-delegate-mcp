@@ -68,20 +68,20 @@ test("job root follows the platform state directories and environment override",
     platform: "win32",
     env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
     homeDir: "C:\\Users\\alice",
-  }), path.win32.join("C:\\Users\\alice\\AppData\\Local", "cursor-delegate-mcp", "jobs"));
+  }), path.win32.join("C:\\Users\\alice\\AppData\\Local", "grok-delegate-mcp", "jobs"));
   assert.equal(resolveJobRoot({
     platform: "linux",
     env: { XDG_STATE_HOME: "/home/alice/.state" },
     homeDir: "/home/alice",
-  }), path.posix.join("/home/alice/.state", "cursor-delegate-mcp", "jobs"));
+  }), path.posix.join("/home/alice/.state", "grok-delegate-mcp", "jobs"));
   assert.equal(resolveJobRoot({
     platform: "linux",
     env: {},
     homeDir: "/home/alice",
-  }), path.posix.join("/home/alice", ".local", "state", "cursor-delegate-mcp", "jobs"));
+  }), path.posix.join("/home/alice", ".local", "state", "grok-delegate-mcp", "jobs"));
   assert.equal(resolveJobRoot({
     platform: "linux",
-    env: { CURSOR_DELEGATE_STATE_DIR: "/var/tmp/delegate-state" },
+    env: { GROK_DELEGATE_STATE_DIR: "/var/tmp/delegate-state" },
     homeDir: "/home/alice",
   }), path.posix.join("/var/tmp/delegate-state", "jobs"));
 });

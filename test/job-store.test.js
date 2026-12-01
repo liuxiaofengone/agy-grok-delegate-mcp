@@ -16,7 +16,7 @@ import process from "node:process";
 const jobId = "123e4567-e89b-42d3-a456-426614174000";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-store-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-store-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

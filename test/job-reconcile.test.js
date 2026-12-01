@@ -16,7 +16,7 @@ const nowMs = Date.parse("2026-11-06T00:10:00.000Z");
 const now = () => "2026-11-06T00:10:00.000Z";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-reconcile-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-reconcile-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

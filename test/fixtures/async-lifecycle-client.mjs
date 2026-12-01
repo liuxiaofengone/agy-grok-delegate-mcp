@@ -25,7 +25,7 @@ export async function connectLifecycleServer(stateRoot, logPath, {
     stderr: "pipe",
     env: {
       ...process.env,
-      CURSOR_DELEGATE_STATE_DIR: stateRoot,
+      GROK_DELEGATE_STATE_DIR: stateRoot,
       ACP_AGENT_COMMAND: ACP_NODE,
       ACP_AGENT_ARGS: `"${ACP_FIXTURE}"`,
       ASYNC_ACP_DURATION_MS: String(durationMs),

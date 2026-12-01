@@ -16,14 +16,14 @@ export function resolveJobRoot(options = {}) {
     homeDir = homedir(),
   } = options;
   const pathApi = platform === "win32" ? path.win32 : path.posix;
-  const override = env.CURSOR_DELEGATE_STATE_DIR;
+  const override = env.GROK_DELEGATE_STATE_DIR;
   if (override) return pathApi.join(pathApi.resolve(override), "jobs");
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA || pathApi.join(homeDir, "AppData", "Local");
-    return pathApi.join(localAppData, "cursor-delegate-mcp", "jobs");
+    return pathApi.join(localAppData, "grok-delegate-mcp", "jobs");
   }
   const stateHome = env.XDG_STATE_HOME || pathApi.join(homeDir, ".local", "state");
-  return pathApi.join(stateHome, "cursor-delegate-mcp", "jobs");
+  return pathApi.join(stateHome, "grok-delegate-mcp", "jobs");
 }
 
 /**

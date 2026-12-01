@@ -1,28 +1,28 @@
 {
-  "name": "agy-cursor-delegate-mcp",
-  "version": "2.8.2",
+  "name": "agy-grok-delegate-mcp",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Antigravity plugin and MCP bridge to delegate multi-file coding work to Cursor's CLI agent over ACP.",
+  "description": "Antigravity plugin and MCP bridge to delegate multi-file coding work to the Grok Build TUI agent (grok) over ACP.",
   "license": "MIT",
-  "author": "liuxiaofengone (ported from Andrei Lungeanu's cursor-delegate-mcp)",
+  "author": "liuxiaofengone (ported from Andrei Lungeanu's grok-delegate-mcp)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/liuxiaofengone/agy-cursor-delegate-mcp.git"
+    "url": "git+https://github.com/liuxiaofengone/agy-grok-delegate-mcp.git"
   },
   "engines": {
     "node": ">=20"
   },
   "main": "src/server.js",
   "bin": {
-    "agy-cursor-delegate-mcp": "src/server.js"
+    "agy-grok-delegate-mcp": "src/server.js"
   },
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "build:plugin": "node scripts/build-plugin.mjs",
     "build": "npm run build:plugin",
-    "validate:plugin": "node scripts/validate-plugin.mjs plugins/cursor-delegate",
+    "validate:plugin": "node scripts/validate-plugin.mjs plugins/grok-delegate",
     "start": "node src/server.js"
   },
   "dependencies": {

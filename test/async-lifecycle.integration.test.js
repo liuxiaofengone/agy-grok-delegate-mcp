@@ -7,7 +7,7 @@ import { readJobState } from "../src/job-store.js";
 import { connectLifecycleServer, payload, waitForTerminal } from "./fixtures/async-lifecycle-client.mjs";
 
 test("MCP restart keeps the runner alive and returns one durable result", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-cross-process-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-cross-process-"));
   const jobsRoot = join(root, "jobs");
   const logPath = join(root, "acp-events.ndjson");
   t.after(() => rm(root, { recursive: true, force: true }));

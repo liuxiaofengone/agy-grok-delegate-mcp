@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const OUT_DIR = path.join(ROOT, "plugins", "cursor-delegate", "mcp");
+const OUT_DIR = path.join(ROOT, "plugins", "grok-delegate", "mcp");
 
 mkdirSync(OUT_DIR, { recursive: true });
 

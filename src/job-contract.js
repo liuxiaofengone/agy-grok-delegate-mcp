@@ -62,10 +62,8 @@ export const delegateInputSchema = z.object({
   mode: z.enum(["agent", "plan", "ask"]).default("agent").describe("agent implements; plan and ask are instructions to the agent, not limits."),
   resumeSessionId: z.string().optional().describe("Continue an existing ACP session."),
   workspace: z.string().trim().min(1, "workspace must not be blank").describe("The agent's working directory, not a limit. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call."),
-  model: z.string().trim().min(1, "model must be a non-empty string").describe("Required explicit bare ACP family id (version included, e.g. composer-2.5, grok-4.5, claude-opus-5, gpt-5.6-sol). No default: call doctor({ deep: true }) first to list available models and confirm the choice with the user before delegating."),
-  fast: z.boolean().default(false).describe("Fast tier; higher cost — only when the user asks."),
-  effort: z.string().trim().min(1).optional().describe("Exact Cursor thinking-effort value for the selected model. Values differ per model and some expose no effort option; invalid values fail before the prompt and name the accepted set. Pass only when the user asks for Cursor effort — the host's own reasoning setting is unrelated."),
-  context: z.string().trim().min(1).optional().describe("Context window size; gpt-5.x accepts 272k and 1m. Do not pass speculatively."),
+  model: z.string().trim().min(1, "model must be a non-empty string").describe("Required explicit Grok Build model id (e.g. grok-4.7, grok-4.6, composer-2.5). No default: call doctor({ deep: true }) first to list available models and confirm the choice with the user before delegating."),
+  effort: z.string().trim().min(1).optional().describe("Exact reasoning-effort value for the selected model, only if the model advertises an effort config option over ACP (current Grok Build models advertise none, so this fails before the prompt). Pass only when the user asks — the host's own reasoning setting is unrelated."),
   contextFiles: z.array(z.string()).optional().describe("Paths to attach instead of pasting contents into spec. Text becomes references the agent may open; images (png/jpg/gif/webp, <5MB) are sent inline. Relative paths resolve against workspace but are not limited to it. Skips are reported in protocolWarnings, never fatal."),
 });
 

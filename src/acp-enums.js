@@ -3,7 +3,7 @@
 // schemas in server.js, which advertise them to hosts. A drift between the two would strip a
 // value the tool documents, or document one it strips.
 //
-// Plan status follows ACP v1 PlanEntryStatus (no cancelled). Todo status follows Cursor's
+// Plan status follows ACP v1 PlanEntryStatus (no cancelled). Todo status follows the agent's
 // update_todos / create_plan todo arrays, which include cancelled. They stay separate
 // constants so they can diverge.
 

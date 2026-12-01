@@ -14,7 +14,7 @@ import { cancelPersistentJob } from "../src/job-tools.js";
 import { runDelegationJob } from "../src/job-runner.js";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-cancel-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-cancel-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

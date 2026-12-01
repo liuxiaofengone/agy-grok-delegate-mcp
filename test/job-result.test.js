@@ -12,7 +12,7 @@ import {
 import { getJobResult } from "../src/job-tools.js";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-result-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-result-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

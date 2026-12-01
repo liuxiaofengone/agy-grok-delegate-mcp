@@ -7,7 +7,7 @@ import { createJob, jobDirectory, updateJobState } from "../src/job-store.js";
 import { getJobStatus, waitForJob } from "../src/job-tools.js";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-status-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-status-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

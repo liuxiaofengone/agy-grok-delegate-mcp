@@ -12,12 +12,12 @@ function lines(buf) { return buf.split("\n").filter(Boolean).map((l) => JSON.par
 // set across that call, not across the whole test. Every test below that reads the ring buffer
 // asks for it the way someone debugging the bridge would.
 function recordingPeer(input, output, handlers = {}) {
-  const prev = process.env.CURSOR_DELEGATE_TRANSCRIPT;
-  process.env.CURSOR_DELEGATE_TRANSCRIPT = "50";
+  const prev = process.env.GROK_DELEGATE_TRANSCRIPT;
+  process.env.GROK_DELEGATE_TRANSCRIPT = "50";
   try { return new JsonRpcPeer(input, output, handlers); }
   finally {
-    if (prev === undefined) delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
-    else process.env.CURSOR_DELEGATE_TRANSCRIPT = prev;
+    if (prev === undefined) delete process.env.GROK_DELEGATE_TRANSCRIPT;
+    else process.env.GROK_DELEGATE_TRANSCRIPT = prev;
   }
 }
 
@@ -183,9 +183,9 @@ test("ring buffer trims to ACP_LOG_SIZE", () => {
   }
 });
 
-test("recording stays off until CURSOR_DELEGATE_TRANSCRIPT asks for it", () => {
-  const prev = process.env.CURSOR_DELEGATE_TRANSCRIPT;
-  delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
+test("recording stays off until GROK_DELEGATE_TRANSCRIPT asks for it", () => {
+  const prev = process.env.GROK_DELEGATE_TRANSCRIPT;
+  delete process.env.GROK_DELEGATE_TRANSCRIPT;
   try {
     const input = new PassThrough();
     const output = new PassThrough();
@@ -195,8 +195,8 @@ test("recording stays off until CURSOR_DELEGATE_TRANSCRIPT asks for it", () => {
     assert.equal(peer.getLog().length, 0, "the default must retain nothing nobody reads");
     peer.close();
   } finally {
-    if (prev === undefined) delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
-    else process.env.CURSOR_DELEGATE_TRANSCRIPT = prev;
+    if (prev === undefined) delete process.env.GROK_DELEGATE_TRANSCRIPT;
+    else process.env.GROK_DELEGATE_TRANSCRIPT = prev;
   }
 });
 
@@ -237,9 +237,9 @@ test("a malformed ACP_LOG_SIZE keeps the default instead of disabling recording"
 
 // "true" is the most natural value to set, and Number("true") > 0 is false — the flag used to
 // disable exactly what the setter was asking for.
-test("a non-numeric CURSOR_DELEGATE_TRANSCRIPT records instead of disabling", () => {
-  const prev = process.env.CURSOR_DELEGATE_TRANSCRIPT;
-  process.env.CURSOR_DELEGATE_TRANSCRIPT = "true";
+test("a non-numeric GROK_DELEGATE_TRANSCRIPT records instead of disabling", () => {
+  const prev = process.env.GROK_DELEGATE_TRANSCRIPT;
+  process.env.GROK_DELEGATE_TRANSCRIPT = "true";
   try {
     const input = new PassThrough();
     const output = new PassThrough();
@@ -248,17 +248,17 @@ test("a non-numeric CURSOR_DELEGATE_TRANSCRIPT records instead of disabling", ()
     assert.equal(peer.getLog().length, 1, "a boolean-ish value must enable recording, not disable it");
     peer.close();
   } finally {
-    if (prev === undefined) delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
-    else process.env.CURSOR_DELEGATE_TRANSCRIPT = prev;
+    if (prev === undefined) delete process.env.GROK_DELEGATE_TRANSCRIPT;
+    else process.env.GROK_DELEGATE_TRANSCRIPT = prev;
   }
 });
 
 // The no-argument case falls through to the default parameter, which reads the ambient
-// environment: with CURSOR_DELEGATE_TRANSCRIPT exported for a debugging session it answered
+// environment: with GROK_DELEGATE_TRANSCRIPT exported for a debugging session it answered
 // that value, not 0, and the assertion below failed for reasons that had nothing to do with it.
 test("transcriptFrames parses the env forms", () => {
-  const prev = process.env.CURSOR_DELEGATE_TRANSCRIPT;
-  delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
+  const prev = process.env.GROK_DELEGATE_TRANSCRIPT;
+  delete process.env.GROK_DELEGATE_TRANSCRIPT;
   try {
     assert.equal(transcriptFrames(undefined), 0);
     assert.equal(transcriptFrames(""), 0);
@@ -269,8 +269,8 @@ test("transcriptFrames parses the env forms", () => {
     assert.equal(transcriptFrames("7.9"), 7);
     assert.equal(transcriptFrames("true"), 50, "an unparseable value reads as on at the default depth");
   } finally {
-    if (prev === undefined) delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
-    else process.env.CURSOR_DELEGATE_TRANSCRIPT = prev;
+    if (prev === undefined) delete process.env.GROK_DELEGATE_TRANSCRIPT;
+    else process.env.GROK_DELEGATE_TRANSCRIPT = prev;
   }
 });
 

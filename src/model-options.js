@@ -75,8 +75,3 @@ export function resolveEffort(options, value) {
   return { status: "matched", id: pick.id, value };
 }
 
-// Effort failures are fatal before the prompt. Only fast and context reach this soft-diagnostic
-// path, and both are sent under their own names.
-export function unsupportedWarning(model, { arg }) {
-  return `model ${model} has no ${arg} option; the requested value was ignored`;
-}

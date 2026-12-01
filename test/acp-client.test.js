@@ -42,28 +42,30 @@ test("client initializes, opens a session, prompts and emits updates", async () 
   client.on("update", (u) => updates.push(u));
   // The wire assertion below reads the flight recorder, which is opt-in and reads the flag when
   // start() builds the peer.
-  const prevTranscript = process.env.CURSOR_DELEGATE_TRANSCRIPT;
-  process.env.CURSOR_DELEGATE_TRANSCRIPT = "50";
+  const prevTranscript = process.env.GROK_DELEGATE_TRANSCRIPT;
+  process.env.GROK_DELEGATE_TRANSCRIPT = "50";
   try { await client.start(); }
   finally {
-    if (prevTranscript === undefined) delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
-    else process.env.CURSOR_DELEGATE_TRANSCRIPT = prevTranscript;
+    if (prevTranscript === undefined) delete process.env.GROK_DELEGATE_TRANSCRIPT;
+    else process.env.GROK_DELEGATE_TRANSCRIPT = prevTranscript;
   }
-  const caps = await client.initialize();
-  assert.equal(caps.protocolVersion, 1);
-  assert.equal(caps._meta.parameterizedModelPicker, true);
-  const s = await client.newSession(process.cwd());
-  assert.equal(s.sessionId, "sess-1");
-  await client.setModel(s.sessionId, "composer-2.5");
-  await client.setConfigOption(s.sessionId, "fast", false);
-  await client.setMode(s.sessionId, "agent");
-  const res = await client.prompt(s.sessionId, [{ type: "text", text: "do it" }]);
-  assert.equal(res.stopReason, "end_turn");
-  assert.equal(updates.at(-1).update.sessionUpdate, "agent_message_chunk");
-  // boolean fast is stringified at the ACP boundary
-  const fastFrame = client.peer.getLog().find((e) => e.dir === "out" && e.line.includes("set_config_option"));
-  assert.equal(JSON.parse(fastFrame.line).params.value, "false");
-  client.stop();
+  try {
+    const caps = await client.initialize();
+    assert.equal(caps.protocolVersion, 1);
+    const s = await client.newSession(process.cwd());
+    assert.equal(s.sessionId, "sess-1");
+    await client.setConfigOption(s.sessionId, "model", "grok-4.6");
+    await client.setMode(s.sessionId, "default");
+    const res = await client.prompt(s.sessionId, [{ type: "text", text: "do it" }]);
+    assert.equal(res.stopReason, "end_turn");
+    assert.equal(updates.at(-1).update.sessionUpdate, "agent_message_chunk");
+    const initFrame = client.peer.getLog().find((e) => e.dir === "out" && e.line.includes("\"initialize\""));
+    assert.equal(JSON.parse(initFrame.line).params.clientInfo.name, "grok-delegate-mcp");
+    const cfgFrame = client.peer.getLog().find((e) => e.dir === "out" && e.line.includes("set_config_option"));
+    assert.deepEqual(JSON.parse(cfgFrame.line).params, { sessionId: "sess-1", configId: "model", value: "grok-4.6" });
+  } finally {
+    client.stop();
+  }
 });
 
 test("captures stderr and surfaces it on exit", async () => {

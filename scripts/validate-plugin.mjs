@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Portable Antigravity plugin package validator for agy-cursor-delegate-mcp.
+// Portable Antigravity plugin package validator for agy-grok-delegate-mcp.
 // Runs on Node >= 20 with zero third-party dependencies.
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";

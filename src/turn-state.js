@@ -8,7 +8,7 @@ const isTerminalToolStatus = (status) =>
   status === "completed" || status === "failed" || status === "cancelled";
 
 // Each stream reports its newest complete sentence, at most one per throttle window.
-// Capital-letter boundary: cursor-agent thoughts arrive as sentences with no separator.
+// Capital-letter boundary: agent thoughts arrive as sentences with no separator.
 const SENTENCE_END = /[.!?](?=\s|[A-Z])|\n/;
 const MARKDOWN_LINE = /^(?:[|#>`~*_=+-]|\d+[.)]\s)/;
 /**
@@ -79,7 +79,7 @@ export function makeTurnState({ onProgress, progressThrottleMs = 2000 } = {}) {
   const state = {
     ...freshFields(),
     thoughts: progressStream("thinking: ", onProgress, progressThrottleMs),
-    messages: progressStream("Cursor: ", onProgress, progressThrottleMs),
+    messages: progressStream("Grok: ", onProgress, progressThrottleMs),
 
     reset() {
       Object.assign(state, freshFields());

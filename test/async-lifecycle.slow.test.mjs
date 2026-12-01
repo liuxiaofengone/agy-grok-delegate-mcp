@@ -9,7 +9,7 @@ import { connectLifecycleServer, payload, waitForTerminal } from "./fixtures/asy
 test("controlled job runs beyond 320 seconds across an MCP restart", {
   timeout: 345_000,
 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-slow-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-slow-"));
   const jobsRoot = join(root, "jobs");
   const logPath = join(root, "acp-events.ndjson");
   t.after(() => rm(root, { recursive: true, force: true }));

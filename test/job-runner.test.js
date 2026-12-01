@@ -11,7 +11,7 @@ import { claimSessionLock } from "../src/job-locks.js";
 import { runDelegationJob } from "../src/job-runner.js";
 
 async function makeRoot(t) {
-  const root = await mkdtemp(join(tmpdir(), "cursor-delegate-runner-"));
+  const root = await mkdtemp(join(tmpdir(), "grok-delegate-runner-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

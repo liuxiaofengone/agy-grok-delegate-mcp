@@ -221,25 +221,11 @@ function oversizedFactory() {
   return client;
 }
 
-function fastToggleFactory({ onSetFast }) {
-  return () => {
-    const client = stubClient("sess-track");
-    client.setConfigOption = async (_sid, configId, value) => onSetFast?.(value, configId);
-    return client;
-  };
-}
-
-// setConfigOption echoes the served model in configOptions (the measured post-set_model shape);
-// rejectFast throws the -32602 a model without the fast knob returns.
-function servedModelFactory({ served, rejectFast = false }) {
+// setConfigOption("model") echoes the served model in configOptions.
+function servedModelFactory({ served }) {
   return () => {
     const client = stubClient("sess-model");
-    client.setConfigOption = async (_sid, configId) => {
-      if (rejectFast && configId === "fast") {
-        const err = new Error("Unknown model config option: fast");
-        err.code = -32602;
-        throw err;
-      }
+    client.setConfigOption = async () => {
       return { configOptions: [{ id: "model", currentValue: served, options: [{ value: served }] }] };
     };
     client.prompt = async () => {
@@ -266,15 +252,6 @@ test("runDelegate omits effectiveModel when the agent confirms the requested mod
   assert.equal(out.effectiveModel, undefined);
 });
 
-test("runDelegate omits effectiveModel when the model reports no config (fast rejected)", async () => {
-  const out = await runDelegate({
-    spec: "task", model: "claude-haiku-4-5", fast: true, workspace: process.cwd(),
-    clientFactory: servedModelFactory({ served: "ignored", rejectFast: true }),
-  });
-  assert.equal(out.effectiveModel, undefined);
-  assert.ok(out.protocolWarnings.some((w) => /has no fast option/.test(w)));
-});
-
 test("runDelegate returns assembled result for a fresh session", async () => {
   const out = await runDelegate({ spec: "do the thing", mode: "agent", workspace: process.cwd(), clientFactory: fakeFactory });
   assert.equal(out.stopReason, undefined);
@@ -291,129 +268,27 @@ test("runDelegate omits filesReportedByEditTools in plan mode when no diff event
   assert.equal(out.filesReportedByEditTools, undefined, "absence, not an empty list, means nothing was reported");
 });
 
-test("runDelegate offers the fast toggle to every model", async () => {
-  let fastCalls = 0;
-  await runDelegate({
-    spec: "task",
-    model: "gpt-5.4",
-    fast: true,
-    workspace: process.cwd(),
-    clientFactory: fastToggleFactory({ onSetFast: () => { fastCalls++; } }),
-  });
-  assert.equal(fastCalls, 1);
-
-  fastCalls = 0;
-  let fastValue;
-  await runDelegate({
-    spec: "task",
-    model: "composer-2.5",
-    fast: true,
-    workspace: process.cwd(),
-    clientFactory: fastToggleFactory({ onSetFast: (v) => { fastCalls++; fastValue = v; } }),
-  });
-  assert.equal(fastCalls, 1);
-  assert.equal(fastValue, true);
-});
-
-// Cursor persists the tier across sessions, so the skip is keyed to the value the session reports
-// opening with, never to an assumption about what a fresh session starts at.
-function opensWithFastFactory(opened, onSetFast, openedOn = "composer-2.5") {
-  return () => {
-    const client = stubClient("sess-fast");
-    client.newSession = async () => {
-      client.sessionModels = { currentModelId: openedOn, availableModels: [{ modelId: "composer-2.5" }, { modelId: "grok-4.6" }] };
-      client.configOptions = opened === undefined
-        ? undefined
-        : [{ id: "fast", currentValue: opened, options: [{ value: "false" }, { value: "true" }] }];
-      return { sessionId: "sess-fast" };
-    };
-    client.setConfigOption = async (_sid, configId, value) => { onSetFast(configId, value); };
-    return client;
-  };
-}
-
-test("runDelegate skips the fast round-trip when the session already opens at that tier", async () => {
-  let fastCalls = 0;
-  await runDelegate({
-    spec: "task", model: "composer-2.5", workspace: process.cwd(),
-    clientFactory: opensWithFastFactory("false", () => { fastCalls++; }),
-  });
-  assert.equal(fastCalls, 0);
-});
-
-// The regression this exists for: one fast:true turn leaves the tier on, so every later fast:false
-// turn would silently bill the higher tier if the write were skipped.
-test("runDelegate sends fast=false when the session opens on the fast tier", async () => {
+test("runDelegate switches a routable model id via set_config_option and reports the served model", async () => {
   const seen = [];
-  await runDelegate({
-    spec: "task", model: "composer-2.5", workspace: process.cwd(),
-    clientFactory: opensWithFastFactory("true", (id, value) => seen.push([id, value])),
-  });
-  assert.deepEqual(seen, [["fast", false]]);
-});
-
-// The tier is per model, so the opening snapshot describes the model we left, not the one asked
-// for. Skipping on it would run the wrong tier silently in both directions.
-test("runDelegate sends fast after a model switch even when the opening tier matches", async () => {
-  const seen = [];
-  await runDelegate({
-    spec: "task", model: "grok-4.6", fast: true, workspace: process.cwd(),
-    clientFactory: opensWithFastFactory("true", (id, value) => seen.push([id, value]), "composer-2.5"),
-  });
-  assert.deepEqual(seen, [["fast", true]], "composer's tier says nothing about grok's");
-});
-
-test("runDelegate sends fast when the session reports no tier at all", async () => {
-  const seen = [];
-  await runDelegate({
-    spec: "task", model: "composer-2.5", workspace: process.cwd(),
-    clientFactory: opensWithFastFactory(undefined, (id, value) => seen.push([id, value])),
-  });
-  assert.deepEqual(seen, [["fast", false]], "an absent list must read as a mismatch and send");
-});
-
-test("runDelegate still sends fast=false on a resume that opens on the fast tier", async () => {
-  const seen = [];
-  await runDelegate({
-    spec: "task", model: "composer-2.5", resumeSessionId: "sess-track", workspace: process.cwd(),
-    clientFactory: () => {
-      const client = stubClient("sess-track");
-      client.loadSession = async () => {
-        // sessionModels too, or openedOnModel is false and the send is forced by the model clause
-        // rather than by the tier mismatch this is here to pin.
-        client.sessionModels = { currentModelId: "composer-2.5", availableModels: [{ modelId: "composer-2.5" }] };
-        client.configOptions = [{ id: "fast", currentValue: "true", options: [{ value: "true" }] }];
-        return {};
-      };
-      client.setConfigOption = async (_sid, configId, value) => { seen.push([configId, value]); };
-      return client;
-    },
-  });
-  assert.deepEqual(seen, [["fast", false]]);
-});
-
-test("runDelegate sends fast=false for a routable model id, whose served model it reports", async () => {
-  let fastCalls = 0;
   const out = await runDelegate({
     spec: "task",
     model: "default",
     workspace: process.cwd(),
     clientFactory: () => {
       const client = stubClient("sess-routed");
-      client.setConfigOption = async () => {
-        fastCalls++;
+      client.setConfigOption = async (_sid, id, v) => {
+        seen.push([id, v]);
         return { configOptions: [{ id: "model", currentValue: "grok-4.6", options: [{ value: "grok-4.6" }] }] };
       };
       return client;
     },
   });
-  assert.equal(fastCalls, 1);
+  assert.deepEqual(seen, [["model", "default"]]);
   assert.equal(out.effectiveModel, "grok-4.6");
 });
 
-// session/new reports the model the session opened on, and Cursor carries that selection across
-// sessions, so a matching id is already served. Measured against cursor-agent 2026.08.11.
-function openedOnFactory(sessionId, currentModelId, availableIds, onSetModel) {
+// session/new reports the model the session opened on, so a matching id is already served.
+function openedOnFactory(sessionId, currentModelId, availableIds, onSetModel, { onConfig, refuseModel = false } = {}) {
   return () => {
     const client = stubClient(sessionId);
     client.newSession = async () => {
@@ -421,6 +296,10 @@ function openedOnFactory(sessionId, currentModelId, availableIds, onSetModel) {
       return { sessionId };
     };
     client.setModel = async () => { onSetModel(); };
+    client.setConfigOption = async (_sid, id, v) => {
+      if (refuseModel && id === "model") throw rpcError(-32602, "Invalid params: Unknown model config option: model");
+      onConfig?.(id, v);
+    };
     return client;
   };
 }
@@ -434,11 +313,22 @@ test("runDelegate skips set_model when the session already opened on that model"
   assert.equal(setModelCalls, 0);
 });
 
-test("runDelegate sends set_model when the session opened on a different model", async () => {
+test("runDelegate switches via set_config_option(model) when the session opened on a different model", async () => {
+  let setModelCalls = 0;
+  const seen = [];
+  await runDelegate({
+    spec: "task", model: "claude-sonnet-5", workspace: process.cwd(),
+    clientFactory: openedOnFactory("sess-diff", "composer-2.5", ["composer-2.5", "claude-sonnet-5"], () => { setModelCalls++; }, { onConfig: (id, v) => seen.push([id, v]) }),
+  });
+  assert.deepEqual(seen, [["model", "claude-sonnet-5"]]);
+  assert.equal(setModelCalls, 0);
+});
+
+test("runDelegate falls back to set_model only when the model config option is unknown", async () => {
   let setModelCalls = 0;
   await runDelegate({
     spec: "task", model: "claude-sonnet-5", workspace: process.cwd(),
-    clientFactory: openedOnFactory("sess-diff", "composer-2.5", ["composer-2.5", "claude-sonnet-5"], () => { setModelCalls++; }),
+    clientFactory: openedOnFactory("sess-diff", "composer-2.5", ["composer-2.5", "claude-sonnet-5"], () => { setModelCalls++; }, { refuseModel: true }),
   });
   assert.equal(setModelCalls, 1);
 });
@@ -453,31 +343,11 @@ function rpcError(code, message) {
 // own ("no message closed the turn"). Config-option tests care only about their own warning.
 const configWarnings = (out) => (out.protocolWarnings || []).filter((w) => / has no .* option/.test(w));
 
-// Measured against claude-haiku-4-5, which has no fast variant.
-const FAST_REFUSED = () => { throw rpcError(-32602, "Invalid params: Unknown model config option: fast"); };
-
-test("runDelegate warns but completes when the model refuses the fast toggle", async () => {
-  const out = await runDelegate({
-    spec: "task", model: "claude-haiku-4-5", fast: true, workspace: process.cwd(),
-    clientFactory: fastToggleFactory({ onSetFast: FAST_REFUSED }),
-  });
-  assert.equal(out.stopReason, undefined);
-  assert.ok(out.protocolWarnings.some((w) => /claude-haiku-4-5 has no fast option/.test(w)));
-});
-
-test("runDelegate stays silent when a refused fast toggle was not asked for", async () => {
-  const out = await runDelegate({
-    spec: "task", model: "claude-haiku-4-5", fast: false, workspace: process.cwd(),
-    clientFactory: fastToggleFactory({ onSetFast: FAST_REFUSED }),
-  });
-  assert.deepEqual(configWarnings(out), []);
-});
-
 test("runDelegate propagates a set_config_option failure that is not an unknown option", async () => {
   await assert.rejects(
     runDelegate({
-      spec: "task", model: "composer-2.5", fast: true, workspace: process.cwd(),
-      clientFactory: fastToggleFactory({ onSetFast: () => { throw rpcError(-32603, "Internal error"); } }),
+      spec: "task", model: "composer-2.5", workspace: process.cwd(),
+      clientFactory: () => { const c = stubClient("sess-err"); c.setConfigOption = async () => { throw rpcError(-32603, "Internal error"); }; return c; },
     }),
     /Internal error/
   );
@@ -551,13 +421,13 @@ function configFactory({ onSet, onPrompt, refuse = [], invalid = [], options = G
   };
 }
 
-test("runDelegate sends effort and context when the caller names them", async () => {
+test("runDelegate sends effort under the id the model switch reply declares", async () => {
   const seen = [];
   const out = await runDelegate({
-    spec: "task", model: "gpt-5.4", effort: "high", context: "1m",
+    spec: "task", model: "gpt-5.4", effort: "high",
     workspace: process.cwd(), clientFactory: configFactory({ onSet: (id, v) => seen.push([id, v]) }),
   });
-  assert.deepEqual(seen, [["fast", false], ["reasoning", "high"], ["context", "1m"]]);
+  assert.deepEqual(seen, [["model", "gpt-5.4"], ["reasoning", "high"]]);
   assert.deepEqual(configWarnings(out), []);
 });
 
@@ -579,7 +449,7 @@ test("runDelegate sends effort under the id the model declares", async () => {
     spec: "task", model: "grok-4.5", effort: "high", workspace: process.cwd(),
     clientFactory: configFactory({ options: GROK_OPTIONS, onSet: (id, v) => seen.push([id, v]) }),
   });
-  assert.deepEqual(seen, [["fast", false], ["effort", "high"]]);
+  assert.deepEqual(seen, [["model", "grok-4.5"], ["effort", "high"]]);
   assert.deepEqual(configWarnings(out), []);
 });
 
@@ -589,7 +459,7 @@ test("runDelegate accepts grok xhigh exactly under the advertised effort id", as
     spec: "task", model: "grok-4.6", effort: "xhigh", workspace: process.cwd(),
     clientFactory: configFactory({ options: GROK_46_OPTIONS, onSet: (id, v) => seen.push([id, v]) }),
   });
-  assert.deepEqual(seen, [["fast", false], ["effort", "xhigh"]]);
+  assert.deepEqual(seen, [["model", "grok-4.6"], ["effort", "xhigh"]]);
 });
 
 test("runDelegate rejects extra-high for grok before prompting and names exact accepted values", async () => {
@@ -612,7 +482,7 @@ test("runDelegate rejects extra-high for grok before prompting and names exact a
       return true;
     }
   );
-  assert.deepEqual(seen, [["fast", false]], "the rejected value must not reach ACP");
+  assert.deepEqual(seen, [["model", "grok-4.6"]], "the rejected value must not reach ACP");
   assert.equal(prompts, 0);
 });
 
@@ -622,7 +492,7 @@ test("runDelegate keeps gpt extra-high distinct from xhigh", async () => {
     spec: "task", model: "gpt-5.4", effort: "extra-high", workspace: process.cwd(),
     clientFactory: configFactory({ onSet: (id, v) => accepted.push([id, v]) }),
   });
-  assert.deepEqual(accepted, [["fast", false], ["reasoning", "extra-high"]]);
+  assert.deepEqual(accepted, [["model", "gpt-5.4"], ["reasoning", "extra-high"]]);
 
   let prompts = 0;
   await assert.rejects(
@@ -651,7 +521,7 @@ test("runDelegate accepts future effort tokens when the model advertises them", 
       spec: "task", model: "future-model", effort, workspace: process.cwd(),
       clientFactory: configFactory({ options, onSet: (id, v) => seen.push([id, v]) }),
     });
-    assert.deepEqual(seen, [["fast", false], ["thought_level", effort]]);
+    assert.deepEqual(seen, [["model", "future-model"], ["thought_level", effort]]);
   }
 });
 
@@ -671,16 +541,15 @@ test("runDelegate prefers effort over a boolean thinking toggle when a model dec
     spec: "task", model: "claude-sonnet-5", effort: "high", workspace: process.cwd(),
     clientFactory: configFactory({ options: CLAUDE_OPTIONS, onSet: (id, v) => seen.push([id, v]) }),
   });
-  assert.deepEqual(seen, [["fast", false], ["effort", "high"]]);
+  assert.deepEqual(seen, [["model", "claude-sonnet-5"], ["effort", "high"]]);
 });
 
-// claude-haiku-4-5 refuses fast, so no reply carries its list; re-asserting the model recovers it.
-test("runDelegate recovers the option list by re-asserting the model when fast is refused", async () => {
+test("runDelegate reads the effort option list from the model switch reply", async () => {
   const seen = [];
   const out = await runDelegate({
     spec: "task", model: "claude-sonnet-5", effort: "high", workspace: process.cwd(),
     clientFactory: configFactory({
-      options: CLAUDE_OPTIONS, refuse: ["fast"], onSet: (id, v) => seen.push([id, v]),
+      options: CLAUDE_OPTIONS, onSet: (id, v) => seen.push([id, v]),
     }),
   });
   assert.deepEqual(seen, [["model", "claude-sonnet-5"], ["effort", "high"]]);
@@ -697,7 +566,6 @@ test("runDelegate rejects a level for a boolean-only model before prompting", as
       spec: "task", model: "claude-haiku-4-5", effort: "high", workspace: process.cwd(),
       clientFactory: configFactory({
         options: HAIKU_OPTIONS,
-        refuse: ["fast"],
         onSet: (id, v) => seen.push([id, v]),
         onPrompt: () => { prompts++; },
       }),
@@ -717,7 +585,7 @@ test("runDelegate sends exact boolean effort to a boolean-only thinking option",
   await runDelegate({
     spec: "task", model: "claude-haiku-4-5", effort: "true", workspace: process.cwd(),
     clientFactory: configFactory({
-      options: HAIKU_OPTIONS, refuse: ["fast"], onSet: (id, v) => seen.push([id, v]),
+      options: HAIKU_OPTIONS, onSet: (id, v) => seen.push([id, v]),
     }),
   });
   assert.deepEqual(seen, [["model", "claude-haiku-4-5"], ["thinking", "true"]]);
@@ -749,7 +617,7 @@ function effortReportFactory({ openedOn, opensWith, options, bare = [], refuse =
 const GROK_47_OPENED = GROK_47_OPTIONS.map((o) => (o.id === "fast" ? { ...o, currentValue: "false" } : o));
 
 // The case that misled a host into calling a run "default effort": nothing was sent, and the
-// model ran at the level Cursor had saved for it.
+// model ran at the level the agent had saved for it.
 test("runDelegate reports the saved effort when effort is omitted, without a config request", async () => {
   const seen = [];
   const out = await runDelegate({
@@ -772,11 +640,11 @@ test("runDelegate reports the effort value the agent echoes after setting it", a
       onSet: (id, v) => seen.push([id, v]),
     }),
   });
-  assert.deepEqual(seen, [["fast", false], ["reasoning_effort", "xhigh"]]);
+  assert.deepEqual(seen, [["reasoning_effort", "xhigh"]]);
   assert.deepEqual(out.effectiveEffort, { reasoning_effort: "xhigh" });
 });
 
-// The fast reply said high; the effort reply confirmed nothing. Neither the stale high nor the
+// The opening snapshot said high; the effort reply confirmed nothing. Neither the stale high nor the
 // requested xhigh is a fact about the turn.
 test("runDelegate omits effectiveEffort when the effort reply carries no list", async () => {
   const out = await runDelegate({
@@ -797,7 +665,7 @@ test("runDelegate drops the opening snapshot's effort after a model switch", asy
   const unconfirmed = await runDelegate({
     spec: "task", model: "grok-4.7", workspace: process.cwd(),
     clientFactory: effortReportFactory({
-      openedOn: "composer-2.5", opensWith: composer, options: GROK_47_OPENED, bare: ["fast"],
+      openedOn: "composer-2.5", opensWith: composer, options: GROK_47_OPENED, bare: ["model"],
     }),
   });
   assert.equal(unconfirmed.effectiveEffort, undefined, "composer's low says nothing about grok");
@@ -807,21 +675,6 @@ test("runDelegate drops the opening snapshot's effort after a model switch", asy
     clientFactory: effortReportFactory({ openedOn: "composer-2.5", opensWith: composer, options: GROK_47_OPENED }),
   });
   assert.deepEqual(confirmed.effectiveEffort, { reasoning_effort: "high" });
-});
-
-// A refused set changed nothing on the agent, so what the session opened with still holds.
-test("runDelegate keeps the opening snapshot when the model refuses fast", async () => {
-  const haiku = [
-    { id: "model", currentValue: "claude-haiku-4-5" },
-    { id: "thinking", currentValue: "true", options: vals("true", "false") },
-  ];
-  const out = await runDelegate({
-    spec: "task", model: "claude-haiku-4-5", fast: true, workspace: process.cwd(),
-    clientFactory: effortReportFactory({
-      openedOn: "claude-haiku-4-5", opensWith: haiku, options: haiku, refuse: ["fast"],
-    }),
-  });
-  assert.deepEqual(out.effectiveEffort, { thinking: "true" });
 });
 
 // A toggle beside a level: reporting only the level would read "high" for a turn whose thinking
@@ -853,7 +706,7 @@ test("runDelegate sends grok-4.7 effort under the reasoning_effort id it adverti
         options: GROK_47_OPTIONS, onSet: (id, v) => seen.push([id, v]), onPrompt: () => { prompts++; },
       }),
     });
-    assert.deepEqual(seen, [["fast", false], ["reasoning_effort", effort]]);
+    assert.deepEqual(seen, [["model", "grok-4.7"], ["reasoning_effort", effort]]);
     assert.equal(prompts, 1);
     assert.deepEqual(configWarnings(out), []);
   }
@@ -869,7 +722,7 @@ test("runDelegate recognizes a thought_level option by its category alone", asyn
     spec: "task", model: "future-model", effort: "deep", workspace: process.cwd(),
     clientFactory: configFactory({ options, onSet: (id, v) => seen.push([id, v]) }),
   });
-  assert.deepEqual(seen, [["fast", false], ["depth", "deep"]]);
+  assert.deepEqual(seen, [["model", "future-model"], ["depth", "deep"]]);
 });
 
 // Categories are optional in ACP, so an agent that sends none is still classified by id or name.
@@ -886,7 +739,7 @@ test("runDelegate falls back to the id or the name when the agent sends no categ
         onSet: (id, v) => seen.push([id, v]),
       }),
     });
-    assert.deepEqual(seen, [["fast", false], [option.id, "high"]]);
+    assert.deepEqual(seen, [["model", "future-model"], [option.id, "high"]]);
   }
 });
 
@@ -937,15 +790,15 @@ test("runDelegate reports categorized options without claiming the model has no 
   );
 });
 
-// Last resort: fast refused and re-asserting the model carried no option list either. That is a
+// Last resort: the model switch fell back to set_model, which carries no option list. That is a
 // capability-read failure, not evidence that the caller's exact token is invalid.
 test("runDelegate fails separately when the effort option list cannot be recovered", async () => {
   let prompts = 0;
   await assert.rejects(
     runDelegate({
-      spec: "task", model: "claude-haiku-4-5", fast: true, effort: "high", workspace: process.cwd(),
+      spec: "task", model: "claude-haiku-4-5", effort: "high", workspace: process.cwd(),
       clientFactory: configFactory({
-        noOptions: true, refuse: ["fast"], onPrompt: () => { prompts++; },
+        noOptions: true, refuse: ["model"], onPrompt: () => { prompts++; },
       }),
     }),
     (err) => {
@@ -1268,8 +1121,8 @@ test("runDelegate joins streamed fragments into complete-sentence progress", asy
     msgChunk("rts next"),
   ]);
   assert.ok(progress.includes("thinking: checking the call sites in src/api."), "thought fragments joined at sentence boundary");
-  assert.ok(progress.includes("Cursor: Converting getUser to async now."), "message fragments joined at sentence boundary");
-  assert.ok(progress.includes("Cursor: Updating exports next"), "trailing buffer flushed at end of turn");
+  assert.ok(progress.includes("Grok: Converting getUser to async now."), "message fragments joined at sentence boundary");
+  assert.ok(progress.includes("Grok: Updating exports next"), "trailing buffer flushed at end of turn");
   assert.ok(!progress.some((m) => m.includes("asy") && !m.includes("async")), "no mid-word fragments emitted");
 });
 
@@ -1288,9 +1141,9 @@ test("runDelegate throttles progress: newest sentence wins, middle ones drop", a
     [msgChunk("First point. Second point. Third point. ")],
     { progressThrottleMs: 60000 },
   );
-  assert.ok(progress.includes("Cursor: First point."), "first sentence emits immediately");
-  assert.ok(!progress.includes("Cursor: Second point."), "throttled middle sentence is dropped");
-  assert.ok(progress.includes("Cursor: Third point."), "latest pending sentence flushes at end of turn");
+  assert.ok(progress.includes("Grok: First point."), "first sentence emits immediately");
+  assert.ok(!progress.includes("Grok: Second point."), "throttled middle sentence is dropped");
+  assert.ok(progress.includes("Grok: Third point."), "latest pending sentence flushes at end of turn");
 });
 
 test("runDelegate skips markdown structure in progress (tables, headings, fences, bullets)", async () => {
@@ -1304,7 +1157,7 @@ test("runDelegate skips markdown structure in progress (tables, headings, fences
   assert.ok(!progress.some((m) => m.includes("Privileged ops")), "table rows are not progress");
   assert.ok(!progress.some((m) => m.includes("Assessment")), "headings are not progress");
   assert.ok(!progress.some((m) => m.includes("bullet item")), "bullets are not progress");
-  assert.ok(progress.includes("Cursor: The build script downloads binaries without checksums."), "prose still flows through");
+  assert.ok(progress.includes("Grok: The build script downloads binaries without checksums."), "prose still flows through");
 });
 
 test("runDelegate includes the tool location in running: progress when present", async () => {
@@ -1887,7 +1740,7 @@ function failingPromptFactory() {
 }
 
 test("runDelegate leaves the ACP transcript out of the error by default", async () => {
-  delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
+  delete process.env.GROK_DELEGATE_TRANSCRIPT;
   await assert.rejects(
     () => runDelegate({
       spec: "do the thing",
@@ -1903,8 +1756,8 @@ test("runDelegate leaves the ACP transcript out of the error by default", async 
   );
 });
 
-test("runDelegate appends the transcript when CURSOR_DELEGATE_TRANSCRIPT is set", async () => {
-  process.env.CURSOR_DELEGATE_TRANSCRIPT = "12";
+test("runDelegate appends the transcript when GROK_DELEGATE_TRANSCRIPT is set", async () => {
+  process.env.GROK_DELEGATE_TRANSCRIPT = "12";
   try {
     await assert.rejects(
       () => runDelegate({
@@ -1922,14 +1775,14 @@ test("runDelegate appends the transcript when CURSOR_DELEGATE_TRANSCRIPT is set"
       }
     );
   } finally {
-    delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
+    delete process.env.GROK_DELEGATE_TRANSCRIPT;
   }
 });
 
 // The same variable is read twice — recording in jsonrpc.js, attachment here. A non-numeric
 // value must read as on at the default depth in both places, not on in one and off in the other.
-test("runDelegate appends the transcript when CURSOR_DELEGATE_TRANSCRIPT is a non-numeric string", async () => {
-  process.env.CURSOR_DELEGATE_TRANSCRIPT = "true";
+test("runDelegate appends the transcript when GROK_DELEGATE_TRANSCRIPT is a non-numeric string", async () => {
+  process.env.GROK_DELEGATE_TRANSCRIPT = "true";
   try {
     await assert.rejects(
       () => runDelegate({
@@ -1944,7 +1797,7 @@ test("runDelegate appends the transcript when CURSOR_DELEGATE_TRANSCRIPT is a no
       }
     );
   } finally {
-    delete process.env.CURSOR_DELEGATE_TRANSCRIPT;
+    delete process.env.GROK_DELEGATE_TRANSCRIPT;
   }
 });
 
@@ -2072,27 +1925,6 @@ test("runDelegate rejects immediately when signal is already aborted", async () 
     }
   );
   assert.equal(factoryCalls, 0);
-});
-
-test("runDelegate merges todo notifications and requests without acknowledging notifications", async () => {
-  const out = await runDelegate({
-    spec: "task", workspace: process.cwd(), hardCapMs: 5000,
-    clientFactory: (opts) => new AcpClient({
-      ...opts,
-      spawnSpec: {
-        command: process.execPath,
-        args: [fileURLToPath(new URL("./fixtures/todo-notification-acp.js", import.meta.url))],
-        options: { shell: false },
-      },
-    }),
-  });
-  assert.equal(out.result, "done");
-  assert.deepEqual(out.todos, [
-    { id: "1", content: "inspect", status: "completed" },
-    { id: "2", content: "implement", status: "pending" },
-  ]);
-  assert.deepEqual(out.todoProgress, { total: 2, completed: 1, inProgress: 0, pending: 1, cancelled: 0 });
-  assert.equal(out.protocolWarnings, undefined);
 });
 
 // Frames replayed from a raw multi-step todo-stream capture (2026-07-22): one merge:false
@@ -2323,7 +2155,7 @@ test("hard-cap error reports todo progress, files touched and the resume id", as
       assert.match(err.message, /todo 2\/3: Create b2\.txt/);
       assert.match(err.message, /Files reported edited: b1\.txt/);
       assert.match(err.message, /Resume with resumeSessionId sess-forensics/);
-      assert.match(err.message, /raise CURSOR_DELEGATE_HARD_CAP_MS/);
+      assert.match(err.message, /raise GROK_DELEGATE_HARD_CAP_MS/);
       return true;
     }
   );
@@ -2331,7 +2163,7 @@ test("hard-cap error reports todo progress, files touched and the resume id", as
 
 // The advice must name the knob that fired: raising the hard cap does nothing when the
 // idle guard tripped.
-test("idle-timeout error advises CURSOR_DELEGATE_IDLE_MS, not the hard cap", async () => {
+test("idle-timeout error advises GROK_DELEGATE_IDLE_MS, not the hard cap", async () => {
   await assert.rejects(
     () => runDelegate({
       spec: "hang",
@@ -2343,8 +2175,8 @@ test("idle-timeout error advises CURSOR_DELEGATE_IDLE_MS, not the hard cap", asy
     }),
     (err) => {
       assert.equal(err.reason, "idle-timeout");
-      assert.match(err.message, /raise CURSOR_DELEGATE_IDLE_MS/);
-      assert.ok(!/CURSOR_DELEGATE_HARD_CAP_MS/.test(err.message), "the hard cap is the wrong knob here");
+      assert.match(err.message, /raise GROK_DELEGATE_IDLE_MS/);
+      assert.ok(!/GROK_DELEGATE_HARD_CAP_MS/.test(err.message), "the hard cap is the wrong knob here");
       return true;
     }
   );
@@ -2572,14 +2404,14 @@ test("a diff replayed during session/load stays out of the resumed turn's report
 test("a non-positive hard cap falls back to the default instead of firing instantly", async () => {
   // Number("") is 0, so a blank env var used to arm a zero-length deadline that failed every
   // call before the agent could answer. Only the idle guard gives 0 a meaning of its own.
-  const prev = process.env.CURSOR_DELEGATE_HARD_CAP_MS;
-  process.env.CURSOR_DELEGATE_HARD_CAP_MS = "0";
+  const prev = process.env.GROK_DELEGATE_HARD_CAP_MS;
+  process.env.GROK_DELEGATE_HARD_CAP_MS = "0";
   try {
     const out = await runDelegate({ workspace: process.cwd(), spec: "hi", clientFactory: thinkingFactory(), heartbeatMs: 0 });
     assert.equal(out.result, "done");
   } finally {
-    if (prev === undefined) delete process.env.CURSOR_DELEGATE_HARD_CAP_MS;
-    else process.env.CURSOR_DELEGATE_HARD_CAP_MS = prev;
+    if (prev === undefined) delete process.env.GROK_DELEGATE_HARD_CAP_MS;
+    else process.env.GROK_DELEGATE_HARD_CAP_MS = prev;
   }
 });
 

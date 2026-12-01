@@ -1,6 +1,6 @@
 # delegate tool reference
 
-Architecture: MCP host → MCP `delegate` → cursor-delegate-mcp → **cursor-agent** over ACP.
+Architecture: MCP host → MCP `delegate` → grok-delegate-mcp → **Grok Build TUI** (`grok agent stdio`) over ACP.
 
 ## Input
 
@@ -8,18 +8,13 @@ Architecture: MCP host → MCP `delegate` → cursor-delegate-mcp → **cursor-a
 | ----- | ------- | ----------- |
 | `spec` | — | The task brief, sent as written. Name files in it for the agent to read, or attach them with `contextFiles`. |
 | `mode` | `agent` | `agent`, `plan`, or `ask`. |
-| `model` | required | Explicit bare ACP family id (`composer-2.5`, `grok-4.5`, `gpt-5.4`). No default: call `doctor({ deep: true })` first to list available models (`agent.handshake.models`) and confirm the selection with the user before delegating. Rejected before the turn starts if omitted, blank, or not offered by the agent; `unknown-model` names the ids it offers. |
-| `fast` | `false` | `false` = standard tier; `true` = higher costs — ONLY when user asks. Cursor keeps the tier per model across sessions; the bridge sends it unless the session already opened on that model at that tier. |
+| `model` | required | Explicit Grok Build model id (`grok-4.7`, `grok-4.6`, `composer-2.5`; the list depends on the signed-in account). No default: call `doctor({ deep: true })` first to list available models (`agent.handshake.models`) and confirm the selection with the user before delegating. Rejected before the turn starts if omitted, blank, or not offered by the agent; `unknown-model` names the ids it offers. |
 | `workspace` | required | Working directory for the agent. Smallest directory holding the task's files; with no such directory the project root is the floor. Must already exist; never create one for the call. |
 | `resumeSessionId` | — | Resume an existing ACP session. |
-| `effort` | — | Exact thinking-effort value, sent under whichever option id the selected model declares. Values are case-sensitive and model-specific; some models expose no effort option. |
-| `context` | — | Context window size, same channel. gpt-5.x accepts `272k` and `1m`. |
+| `effort` | — | Exact thinking-effort value, sent under whichever option id the selected model declares. Grok Build 2.0.6 advertises no effort option for any model, so passing it currently fails as `invalid-effort` before any prompt. |
 | `contextFiles` | — | Paths to attach instead of pasting contents into `spec`. Text files become `resource_link`s the agent may open; images (png/jpg/gif/webp, <5MB) are sent inline. Relative paths resolve against `workspace` but are **not restricted to it**; paths outside it may arrive unreadable agent-side. Attachments are untrusted — the bridge does not scan for prompt injection. Skips are reported in `protocolWarnings`, never fatal. |
 
-ACP model ids are bare families, not the CLI's tier-suffixed `--list-models` strings: the
-CLI's `gpt-5.4-high` is `model: "gpt-5.4"` plus `effort: "high"`, and `-fast` is
-`fast: true`. A suffixed id fails with `Invalid model value`; `doctor` with `deep: true`
-lists the ids this agent offers.
+Model ids are exactly those in `agent.handshake.models` from `doctor({ deep: true })`. The bridge switches models with `session/set_config_option` (`configId: "model"`).
 
 Config option ids and values differ per model and are known only once one is selected. The bridge
 matches `effort` exactly against the selected model's live options and sends it under the id that
@@ -32,22 +27,21 @@ happen before `session/prompt`. For `invalid-effort` with `Accepted`, retry with
 `resumeSessionId`, the complete original `spec`, and a corrected value. With `Advertised`, no
 option was recognized as effort, and the message lists what the model offers instead.
 For `effort-options-unavailable`, keep the same session and complete spec but do not guess a value.
-Do not pass `context` speculatively.
 
 ## Sync and durable jobs
 
 `delegate` is the default synchronous interface. The Codex plugin configures
 `tool_timeout_sec: 21660`; the bridge hard cap is six hours. The extra 60 seconds allow
-the host to return the bridge's final response after Cursor reaches its cap.
+the host to return the bridge's final response after the agent reaches its cap.
 
 Use `start` only when work must continue after the MCP host/chat exits, needs detached
 parallel execution, or needs an immediate `jobId`. It accepts every `delegate` field plus
 optional `clientRequestId`. It persists the request first and returns a `jobId` quickly while
-a detached local runner owns the Cursor ACP process. The job has
+a detached local runner owns the grok ACP process. The job has
 `continuesAfterHostExit: true` and a default `executionBudget.maxRuntimeMs` of 21,600,000
 (six hours); an explicit runtime budget overrides the default. The same idempotency key and
 normalized request return the original job;
-the same key with a different request fails as `idempotency-conflict`. A resumed Cursor
+the same key with a different request fails as `idempotency-conflict`. A resumed
 session accepts one unfinished job at a time and reports `session-busy` with the holder
 `jobId`.
 
@@ -65,8 +59,8 @@ send a prompt, retry, cancel, or recover a session. Poll again with the returned
 success payload plus `jobId` and `lifecycle`, or structured failure/cancellation/
 interruption evidence.
 
-State lives under `%LOCALAPPDATA%\cursor-delegate-mcp\jobs` on Windows or the platform
-state directory on POSIX; `CURSOR_DELEGATE_STATE_DIR` overrides it. Files can contain the
+State lives under `%LOCALAPPDATA%\grok-delegate-mcp\jobs` on Windows or the platform
+state directory on POSIX; `GROK_DELEGATE_STATE_DIR` overrides it. Files can contain the
 brief, workspace paths, progress, and result. The bridge does not delete them automatically.
 Never put credentials in briefs or context files.
 
@@ -120,7 +114,7 @@ they do not prove remote ordering. Original output remains in `delegateResult`.
 | `stopReason` | Present only when it is not the ordinary `end_turn` — a refusal, a cancel, or an output cap. Absence means the turn ended normally. |
 | `sessionId` | Session id for resume. |
 | `effectiveModel` | The model id the agent served, present **only when it differs** from the requested `model` (e.g. a cross-model resume). Also absent when the agent reported no model; some models report none, and `default` (Auto) never reports one — it advertises no config options, so the served model is not readable. |
-| `effectiveEffort` | The current value of each option recognized as effort, keyed by option id, as the agent reported it when the prompt went out — e.g. `{"reasoning_effort": "high"}`, or `{"thinking": "false", "effort": "high"}` for a model with a toggle beside a level. Present whenever known, even when `effort` was omitted: the model then runs at the level Cursor saved for it, which is not a default. Absent when the agent did not confirm a value, so never read absence as a level. |
+| `effectiveEffort` | The current value of each option recognized as effort, keyed by option id, as the agent reported it when the prompt went out — e.g. `{"reasoning_effort": "high"}`, or `{"thinking": "false", "effort": "high"}` for a model with a toggle beside a level. Present whenever known, even when `effort` was omitted: the model then runs at the level the agent saved for it, which is not a default. Absent when the agent did not confirm a value, so never read absence as a level. |
 | `filesReportedByEditTools` | Files the agent reported editing (native ACP diff events). Omitted when empty — absence means no edit tool reported a change, **not** that nothing changed: shell-driven edits leave no diff event; the git diff is authoritative. |
 | `resumed` | Present and **`true` only** when a resume took (the returned session id matched `resumeSessionId`). Absent for a fresh session or a resume that fell back — the fallback is explained in `protocolWarnings`. |
 | `cancelRequested` | `true` when a cancel was issued mid-run. Distinguishes a clean finish from one where the agent ignored the cancel and completed anyway. |
@@ -144,15 +138,13 @@ keep the list. So:
 - Both absent is **not** evidence of anything, and must not be read as incompleteness.
 
 `todoProgress` is `{total, completed, inProgress, pending, cancelled}`. `cancelled` is a
-separate bucket (Cursor todo arrays include that status); it is not folded into `pending`.
+separate bucket (agent todo arrays include that status); it is not folded into `pending`.
 
 ### `plan` object (agent mode only)
 
 | Field | Description |
 | ----- | ----------- |
 | `plan.entries` | Structured steps from `session/update:plan`. |
-| `plan.overview` | One-line summary from `cursor/create_plan` (may be absent). |
-| `plan.detail` | Markdown plan body from `cursor/create_plan` (may be absent). |
 
 In `plan`/`ask` the whole object is dropped: `result` is the agent's own plan message, and the
 plan lives in the agent's session — resume to act on it.
@@ -164,9 +156,8 @@ plan lives in the agent's session — resume to act on it.
 not what the bridge permits, so **review the git diff after every run**, whatever mode you
 asked for.
 
-- **`agent`** — implements; auto-approves writes; accepts `cursor/create_plan` if emitted.
-- **`plan`** — plan only; the sole mode-dependent gate is rejecting `cursor/create_plan`
-  acceptance.
+- **`agent`** — implements; auto-approves writes. Sent to Grok Build as its `default` mode.
+- **`plan`** — plan only, by agent convention.
 - **`ask`** — read-only Q&A over the codebase, by agent convention.
 
 ## Failures
@@ -185,11 +176,11 @@ Errors come back as `delegate failed [<reason>]: …`.
 | `agent-error` | The agent rejected a request (JSON-RPC error, e.g. an invalid config value). | Fix the argument; retrying is pointless. |
 | `hard-cap` | The six-hour absolute cap elapsed. | Resume the id in the message. |
 | `idle-timeout` | Opt-in mid-turn idle guard tripped (off by default). | Resume the id in the message. |
-| `spawn-failed` | The agent process could not be started at all (launcher missing or not executable). | Install Cursor CLI and run `cursor-agent login`; `doctor` shows the launcher resolution. |
+| `spawn-failed` | The agent process could not be started at all (launcher missing or not executable). | Install Grok Build (`irm https://x.ai/cli/install.ps1 | iex`) and run `grok login`; `doctor` shows the launcher resolution. |
 | `agent-exit` | The agent process died; stderr is included. | Resume once; run `doctor` if it repeats. |
 | `session-busy` | Another unfinished persistent job holds the requested `resumeSessionId`. | Wait for, inspect, or cancel the holder named by `holderJobId`; do not send another prompt to that session. |
 | `idempotency-conflict` | A `clientRequestId` was reused with a different normalized request. | Use the original request or a new key. |
-| `cleanup-failed` | Work settled, but the local Cursor CLI process was not observed to exit. | Treat the job as failed; inspect `localTermination` and process evidence before any manual recovery. |
+| `cleanup-failed` | Work settled, but the local grok process was not observed to exit. | Treat the job as failed; inspect `localTermination` and process evidence before any manual recovery. |
 | `runner-exited` | A previously observed runner exited without a terminal result. | Job status becomes `interrupted`; do not retry automatically. |
 | `runner-not-observed` | A reserved spawn was not observed before its evidence expired. | Job status becomes `interrupted`; do not create another prompt automatically. |
 | `handshake-timeout` | No prompt ever went in flight — the agent wedged during setup. Setup runs past `session/new`, so a session may already exist. | Resume the id if the message names one; run `doctor` if it names none, or if resuming repeats the stall. |
@@ -199,7 +190,7 @@ Timeout, abort and exit failures additionally name the last tool call, how long 
 been quiet, the turn title, todo progress, files reported edited, and a `resumeSessionId` —
 plus a note if an earlier resume had already failed, meaning none of that work was in
 context. The raw ACP transcript is not included: nothing in it changes what you can do, and
-it is large. Set `CURSOR_DELEGATE_TRANSCRIPT=<frames>` to append it when debugging the bridge
+it is large. Set `GROK_DELEGATE_TRANSCRIPT=<frames>` to append it when debugging the bridge
 itself. `ACP_LOG_SIZE` bounds retention (2000 frames) and so caps what this can return; at
 `0` nothing is recorded and it returns nothing at all.
 
@@ -221,14 +212,13 @@ large frame age is normal during a long shell command; it is not by itself a sig
 
 ## Clarifying questions
 
-Measured behavior: cursor-agent asks in prose and ends the turn. Answer by resuming the same
+The agent asks in prose and ends the turn. Answer by resuming the same
 session with free text in `spec` — you are not limited to any options it listed. There is no
-structured question path: cursor-agent never exposes its AskQuestion tool over ACP, so the
-bridge does not implement `cursor/ask_question`.
+structured question path over ACP.
 
 ## Timeouts
 
-cursor-agent does not stream shell output over ACP: a command emits nothing until it exits, so
+The agent does not stream shell output over ACP: a command emits nothing until it exits, so
 mid-turn silence carries no information about liveness. The bridge therefore reports silence
 rather than acting on it.
 
@@ -238,8 +228,8 @@ rather than acting on it.
 | Hard cap | 6 h | Whole synchronous delegation, absolute. |
 | Mid-turn idle guard | off | Opt-in; silence during a turn does not settle the session. |
 
-Overrides: `CURSOR_DELEGATE_HANDSHAKE_MS`, `CURSOR_DELEGATE_HARD_CAP_MS`,
-`CURSOR_DELEGATE_IDLE_MS` (unset or `0` = disabled). On the other two, a non-positive or
+Overrides: `GROK_DELEGATE_HANDSHAKE_MS`, `GROK_DELEGATE_HARD_CAP_MS`,
+`GROK_DELEGATE_IDLE_MS` (unset or `0` = disabled). On the other two, a non-positive or
 malformed value falls back to the default. Agent process exit is detected directly and fails
 fast regardless of these.
 
@@ -280,16 +270,11 @@ none.
 installed; `found: true` with a `null` version means it exists but did not answer, and
 `agent.error` says why (e.g. the probe timed out).
 
-## Cursor CLI compatibility
+## Grok Build compatibility
 
-The lifecycle targets Cursor's documented ACP server: `session/new`, `session/load`,
-`session/prompt`, and `session/cancel`. The `cursor-agent` name remains Cursor's official
-backward-compatible alias for `agent`. Windows resolves the installed
-`cursor-agent.ps1` through PowerShell instead of an implicit `cmd.exe` shell. The detached
-job runner uses `process.execPath` with `shell: false`; neither path is built by string
-concatenation.
-
-Cursor also has `agent persist` sessions that survive terminal disconnects. They are useful
-inside an interactive terminal but do not currently expose the JSON lifecycle or external
-send-message control this MCP needs, so durable MCP jobs continue to use a separate ACP
-runner.
+The bridge spawns `grok agent stdio` directly (no shell), preferring `~/.grok/bin/grok(.exe)`
+and falling back to `grok` on `PATH`; `ACP_AGENT_COMMAND` / `ACP_AGENT_ARGS` override both.
+The lifecycle uses standard ACP: `initialize`, `session/new`, `session/load`,
+`session/set_config_option`, `session/set_mode`, `session/prompt`, and `session/cancel`.
+Grok Build's `_x.ai/*` notifications are ignored. Only Grok Build 2.x on the `unified` channel (`grok update --channel unified`) is supported;
+delegation to legacy Grok Build 1.x or the old `cursor-agent` CLI is not supported.

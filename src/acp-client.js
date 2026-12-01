@@ -99,9 +99,6 @@ export class AcpClient extends EventEmitter {
     this.peer = new JsonRpcPeer(this.child.stdout, this.child.stdin, {
       onNotification: (method, params) => {
         if (method === "session/update") this.emit("update", params);
-        else if (method === "cursor/update_todos") {
-          Promise.resolve(this.router?.(undefined, method, params)).catch(() => {});
-        }
       },
       // The router is async and its result discarded, so a throw from its own catch would reject
       // unobserved and exit the process. Promise.resolve covers a sync router in tests.
@@ -122,7 +119,7 @@ export class AcpClient extends EventEmitter {
       this.child.once("error", (e) => {
         // Tagged like every other failure class so the caller gets
         // "delegate failed [spawn-failed]: ..." instead of the one untagged prose error.
-        const err = makeError("spawn-failed", `Failed to spawn agent (${command}): ${e.message}. Install Cursor CLI and run 'cursor-agent login'.`);
+        const err = makeError("spawn-failed", `Failed to spawn agent (${command}): ${e.message}. Install Grok Build (irm https://x.ai/cli/install.ps1 | iex) and run 'grok login'.`);
         reject(err);
       });
       this.child.once("spawn", () => resolve());
@@ -132,7 +129,7 @@ export class AcpClient extends EventEmitter {
   // Stashed so the unknown-model pre-flight and doctor --deep can read the agent's real
   // capability and model lists without paying for a second handshake.
   async initialize() {
-    const res = await this.peer.request("initialize", { protocolVersion: 1, clientInfo: { name: "cursor-delegate-mcp", version: VERSION }, clientCapabilities: { _meta: { parameterizedModelPicker: true } } });
+    const res = await this.peer.request("initialize", { protocolVersion: 1, clientInfo: { name: "grok-delegate-mcp", version: VERSION }, clientCapabilities: {} });
     this.protocolVersion = res?.protocolVersion;
     this.agentCapabilities = res?.agentCapabilities;
     return res;

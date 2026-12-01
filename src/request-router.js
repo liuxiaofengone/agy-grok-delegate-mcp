@@ -1,5 +1,3 @@
-const ACK_METHODS = new Set(["cursor/task", "cursor/generate_image"]);
-
 /**
  * @param {{
  *   respond: (id: any, result: any) => void,
@@ -10,7 +8,7 @@ const ACK_METHODS = new Set(["cursor/task", "cursor/generate_image"]);
  *   log?: (entry: any) => void,
  * }} deps
  */
-export function createRequestRouter({ respond, respondError, onCreatePlan, onTodos, mode = "agent", log = () => {} }) {
+export function createRequestRouter({ respond, respondError }) {
   return async function handle(id, method, params) {
     try {
       if (method === "session/request_permission") {
@@ -27,28 +25,6 @@ export function createRequestRouter({ respond, respondError, onCreatePlan, onTod
         // agent decide what to do about it.
         if (!pick?.optionId) return respond(id, { outcome: { outcome: "cancelled" } });
         return respond(id, { outcome: { outcome: "selected", optionId: pick.optionId } });
-      }
-      if (method === "cursor/create_plan") {
-        onCreatePlan?.({
-          overview: params?.overview,
-          plan: params?.plan,
-          name: params?.name,
-          raw: params,
-        });
-        const outcome = mode === "agent" ? "accepted" : "rejected";
-        return respond(id, { outcome: { outcome } });
-      }
-      if (method === "cursor/update_todos") {
-        onTodos?.({ todos: params?.todos, merge: params?.merge, toolCallId: params?.toolCallId });
-        log({ method, params });
-        if (id == null) return;
-        // The documented response is {outcome:{outcome:"accepted", todos}}; the bare {} we
-        // have always sent is accepted by cursor-agent, so it stays until that changes.
-        return respond(id, {});
-      }
-      if (ACK_METHODS.has(method)) {
-        log({ method, params });
-        return respond(id, {});
       }
       return respondError(id, -32601, `Unhandled method: ${method}`);
     } catch (err) {
